@@ -1,0 +1,27 @@
+# Android / Gradle
+.gradle/
+**/build/
+.idea/
+*.iml
+local.properties
+
+# Signing material — never commit
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+
+# Build / release artifacts
+*.apk
+*.aab
+*.ap_
+*.dex
+dist/
+
+# Runtime data, credentials, experiments
+real-test/
+state.json
+*.log
+.DS_Store
+Thumbs.db

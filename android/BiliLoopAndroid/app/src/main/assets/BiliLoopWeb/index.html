@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1,user-scalable=no">
+  <meta name="theme-color" content="#09090d">
+  <title>BiliLoop</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css?v=11">
+</head>
+<body>
+  <div id="app">
+    <div id="feed" class="feed" aria-label="BiliLoop 推荐流"></div>
+    <div id="danmakuLayer" class="danmaku-layer" aria-hidden="true"></div>
+
+    <div id="gate" class="overlay gate">
+      <div class="gate-inner">
+        <div class="brand-big"><span class="brand-dot"></span>BiliLoop</div>
+        <h1 id="gateTitle">一条一条刷。</h1>
+        <p id="gateText">自动播放。只选喜欢 / 不喜欢。<br>不用点开视频，也不用写理由。</p>
+        <button id="startBtn" class="primaryBtn" type="button">开始刷</button>
+        <p id="gateHint" class="tiny">首次点击是让手机浏览器允许自动播放。</p>
+        <button id="gateSettingsBtn" class="ghostBtn gate-settings" type="button">设置 API</button>
+      </div>
+    </div>
+
+    <div id="loading" class="overlay loading hidden" role="status" aria-live="polite">
+      <div class="loading-inner">
+        <div id="loadingSpinner" class="spinner"></div>
+        <h2 id="loadingTitle">正在找下一波…</h2>
+        <p id="loadingText">Agent 正在真实搜索 B 站并核验候选，通常要几十秒到几分钟。</p>
+        <button id="retryBtn" class="primaryBtn hidden" type="button">再试一次</button>
+        <button id="reloadBtn" class="ghostBtn hidden" type="button">刷新状态</button>
+      </div>
+    </div>
+
+    <div id="toast" class="toast" aria-live="assertive"></div>
+
+    <div id="meSheet" class="sheet hidden" role="dialog" aria-modal="true" aria-label="我的">
+      <div class="sheet-inner">
+        <header class="sheet-head">
+          <div class="sheet-title">我的</div>
+          <button id="closeMe" class="sheet-close" type="button">完成</button>
+        </header>
+        <nav class="sheet-tabs">
+          <button class="sheet-tab active" data-sheet="memory" type="button">记忆</button>
+          <button class="sheet-tab" data-sheet="history" type="button">历史</button>
+          <button class="sheet-tab" data-sheet="settings" type="button">设置</button>
+          <button class="sheet-tab" data-sheet="account" type="button">账号</button>
+        </nav>
+        <div class="sheet-body">
+          <section id="sheetMemory" class="sheet-panel"></section>
+          <section id="sheetHistory" class="sheet-panel hidden"></section>
+          <section id="sheetSettings" class="sheet-panel hidden">
+            <div class="panel-kicker">第三方模型</div>
+            <div class="panel-title">接入你的云端 API</div>
+            <label class="field-label" for="setBase">Base URL</label>
+            <input id="setBase" class="field" type="url" inputmode="url" autocomplete="off" placeholder="https://api.deepseek.com/v1">
+            <label class="field-label" for="setKey">API Key</label>
+            <input id="setKey" class="field" type="password" autocomplete="off" placeholder="只保存在这台手机">
+            <label class="field-label" for="setModel">模型名</label>
+            <input id="setModel" class="field" type="text" autocomplete="off" placeholder="deepseek-chat">
+            <div class="field-row">
+              <div class="field-col">
+                <label class="field-label" for="setDuration">单条最长（分钟，0=不限）</label>
+                <input id="setDuration" class="field" type="number" min="0" max="180" inputmode="numeric">
+              </div>
+              <div class="field-col">
+                <label class="field-label" for="setMode">探索档位</label>
+                <select id="setMode" class="field">
+                  <option value="balanced">平衡（3 延续 + 1 边界 + 1 惊喜）</option>
+                  <option value="conservative">保守（4 延续 + 1 边界）</option>
+                  <option value="curious">好奇（2 延续 + 2 边界 + 1 惊喜）</option>
+                </select>
+              </div>
+            </div>
+            <label class="check-row"><input id="setWeb" type="checkbox"><span>允许 Agent 联网搜索（Bing）</span></label>
+            <label class="field-label" for="setExtra">额外口味说明（可选，进入核心记忆）</label>
+            <textarea id="setExtra" class="field textarea" rows="3" placeholder="例如：最近周末想轻松一点"></textarea>
+            <label class="field-label" for="setAvoid">排除题材 / UP（可选）</label>
+            <textarea id="setAvoid" class="field textarea" rows="2" placeholder="例如：不想看营销号"></textarea>
+            <div class="panel-actions">
+              <button id="saveSettingsBtn" class="pill primary" type="button">保存设置</button>
+              <button id="testSettingsBtn" class="pill" type="button">测试模型连接</button>
+            </div>
+            <div id="settingsStatus" class="panel-status"></div>
+            <p class="panel-note">API Key 只存在本机 App 私有目录；不会进入日志或导出。第三方接口需要兼容 OpenAI Chat Completions + tools。</p>
+            <div class="panel-actions">
+              <button id="resetExperimentBtn" class="pill danger" type="button">重置实验（保留设置和登录）</button>
+            </div>
+          </section>
+          <section id="sheetAccount" class="sheet-panel hidden">
+            <div class="panel-kicker">B 站账号</div>
+            <div class="panel-title">登录后更懂你</div>
+            <p class="panel-desc">登录只读使用：读取收藏夹做冷启动、提高视频清晰度；不会点赞、评论或修改账号。</p>
+            <div id="accountStatus" class="account-card">读取账号状态…</div>
+            <div id="loginBox" class="login-box hidden">
+              <img id="loginQr" class="login-qr" alt="B 站登录二维码">
+              <div id="loginMessage" class="login-message">用哔哩哔哩手机客户端扫码</div>
+            </div>
+            <div class="panel-actions">
+              <button id="startLoginBtn" class="pill primary" type="button">生成登录二维码</button>
+              <button id="logoutBtn" class="pill hidden" type="button">退出登录</button>
+              <button id="refreshAccountBtn" class="pill" type="button">刷新状态</button>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <template id="slideTpl">
+    <section class="slide">
+      <div class="bg"></div>
+      <header class="topbar">
+        <div class="brand"><span class="brand-dot"></span>BiliLoop</div>
+        <div class="top-right">
+          <button class="undo-btn hidden" type="button" title="撤回上一票" aria-label="撤回上一票">↩</button>
+          <button class="danmu-toggle active" type="button" aria-pressed="true" title="显示/隐藏弹幕">弹</button>
+          <div class="progress"><span class="round-label"></span><span class="count-label"></span></div>
+          <button class="me-btn" type="button">我的</button>
+        </div>
+      </header>
+      <div class="stage">
+        <div class="video-shell">
+          <div class="cover"></div>
+          <div class="play-hint"><span class="tiny-spinner"></span>视频加载中</div>
+          <iframe class="video-frame" allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+                  allowfullscreen scrolling="no" referrerpolicy="no-referrer"></iframe>
+        </div>
+      </div>
+      <div class="meta">
+        <h2 class="title"></h2>
+        <div class="byline-row">
+          <div class="byline"></div>
+          <button class="why-toggle" type="button" aria-expanded="false">推荐理由</button>
+        </div>
+        <div class="why hidden"></div>
+      </div>
+      <div class="actions">
+        <button class="voteBtn likeBtn" data-vote="1" type="button"><span class="vote-icon">♥</span><span>喜欢</span></button>
+        <button class="voteBtn dislikeBtn" data-vote="0" type="button"><span class="vote-icon">✕</span><span>不喜欢</span></button>
+      </div>
+      <div class="hint">上滑 = 不喜欢，直接下一条</div>
+    </section>
+  </template>
+
+  <script src="/app.js?v=11" defer></script>
+</body>
+</html>

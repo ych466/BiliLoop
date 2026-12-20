@@ -1,0 +1,1024 @@
+package com.bililoop.app;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.TimeZone;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
+
+/**
+ * Owns the standalone on-device state. All local API calls go through this
+ * class, so phone interactions never need a desktop or network server.
+ */
+public class LoopEngine {
+    private final File dir;
+    private final File stateFile;
+    private final File ledgerFile;
+    private final Object lock = new Object();
+    private final Object ledgerLock = new Object();
+    private final BiliClient bili;
+    private final LoopAgent agent;
+    private final ExecutorService worker = Executors.newSingleThreadExecutor(new ThreadFactory() {
+        @Override public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "bililoop-worker");
+            t.setDaemon(true);
+            return t;
+        }
+    });
+
+    private JSONObject state;
+    private boolean generating = false;
+    private long pipelineEpoch = 0;
+    private String error = null;
+    private String qrKey = "";
+    private String qrUrl = "";
+    private String qrImage = "";
+
+    public LoopEngine(File dataDir) {
+        dir = dataDir;
+        if (!dir.exists()) dir.mkdirs();
+        stateFile = new File(dir, "state.json");
+        ledgerFile = new File(dir, "ledger.jsonl");
+        bili = new BiliClient(dir);
+        agent = new LoopAgent(bili);
+        load();
+    }
+
+    private void load() {
+        JSONObject loaded = null;
+        try {
+            if (stateFile.exists()) loaded = new JSONObject(readText(stateFile));
+        } catch (Exception ignored) {}
+        state = loaded == null ? new JSONObject() : loaded;
+        try {
+            ensureDefaults();
+        } catch (Exception e) {
+            state = new JSONObject();
+            try { ensureDefaults(); } catch (Exception ignored) {}
+        }
+        synchronized (lock) {
+            recoverPipelineLocked();
+        }
+    }
+
+    private void ensureDefaults() throws Exception {
+        if (!state.has("version")) state.put("version", 1);
+        if (!state.has("rounds") || state.optJSONArray("rounds") == null) state.put("rounds", new JSONArray());
+        if (!state.has("settings") || state.optJSONObject("settings") == null) state.put("settings", defaultSettings());
+        JSONObject s = state.getJSONObject("settings");
+        JSONObject ds = defaultSettings();
+        for (java.util.Iterator<String> it = ds.keys(); it.hasNext(); ) {
+            String k = it.next();
+            if (!s.has(k)) s.put(k, ds.opt(k));
+        }
+        if (!state.has("memory") || state.optJSONObject("memory") == null) state.put("memory", defaultMemory());
+        JSONObject m = state.getJSONObject("memory");
+        JSONObject dm = defaultMemory();
+        for (java.util.Iterator<String> it = dm.keys(); it.hasNext(); ) {
+            String k = it.next();
+            if (!m.has(k)) m.put(k, dm.opt(k));
+        }
+        if (!state.has("account") || state.optJSONObject("account") == null) {
+            state.put("account", new JSONObject().put("loggedIn", false).put("uname", "").put("mid", 0));
+        }
+    }
+
+    private static JSONObject defaultSettings() throws Exception {
+        JSONObject s = new JSONObject();
+        s.put("apiBaseUrl", "https://api.deepseek.com/v1");
+        s.put("apiKey", "");
+        s.put("model", "deepseek-chat");
+        s.put("maxDurationMinutes", 20);
+        s.put("explorationMode", "balanced");
+        s.put("enableWebSearch", true);
+        s.put("extraPreferenceNote", "");
+        s.put("avoidTopics", "");
+        s.put("maxToolRounds", 20);
+        s.put("maxToolCalls", 70);
+        return s;
+    }
+
+    private static JSONObject defaultMemory() throws Exception {
+        JSONObject m = new JSONObject();
+        m.put("traits", new JSONArray());
+        m.put("openQuestions", new JSONArray());
+        m.put("searchTips", new JSONArray());
+        m.put("recentContext", "");
+        m.put("lastLearned", "");
+        m.put("lastUncertain", "");
+        m.put("updatedAt", 0);
+        return m;
+    }
+
+    private static String readText(File file) throws IOException {
+        java.io.FileInputStream in = new java.io.FileInputStream(file);
+        try {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return out.toString("UTF-8");
+        } finally { in.close(); }
+    }
+
+    private void saveLocked() {
+        try {
+            File temp = new File(dir, "state.json.tmp");
+            try (FileOutputStream out = new FileOutputStream(temp)) {
+                out.write(state.toString().getBytes(StandardCharsets.UTF_8));
+                out.getFD().sync();
+            }
+            if (!temp.renameTo(stateFile)) {
+                try (FileOutputStream out = new FileOutputStream(stateFile)) {
+                    out.write(state.toString().getBytes(StandardCharsets.UTF_8));
+                }
+                temp.delete();
+            }
+        } catch (Exception e) {
+            throw new IllegalStateException("保存本地状态失败：" + e.getMessage(), e);
+        }
+    }
+
+    private void ledger(String type, JSONObject data) {
+        try {
+            SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", Locale.ROOT);
+            fmt.setTimeZone(TimeZone.getDefault());
+            JSONObject entry = new JSONObject();
+            entry.put("ts", fmt.format(new Date()));
+            entry.put("type", type);
+            entry.put("data", data == null ? new JSONObject() : data);
+            synchronized (ledgerLock) {
+                try (FileOutputStream out = new FileOutputStream(ledgerFile, true)) {
+                    out.write((entry.toString() + "\n").getBytes(StandardCharsets.UTF_8));
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private JSONObject pendingLocked() {
+        JSONArray rounds = state.optJSONArray("rounds");
+        if (rounds == null) return null;
+        for (int i = rounds.length() - 1; i >= 0; i--) {
+            JSONObject r = rounds.optJSONObject(i);
+            if (r != null && "pending".equals(r.optString("status", ""))) return r;
+        }
+        return null;
+    }
+
+    private JSONObject roundByNumberLocked(int number) {
+        JSONArray rounds = state.optJSONArray("rounds");
+        if (rounds == null) return null;
+        for (int i = 0; i < rounds.length(); i++) {
+            JSONObject r = rounds.optJSONObject(i);
+            if (r != null && JsonUtil.optInt(r, "number", 0) == number) return r;
+        }
+        return null;
+    }
+
+    private static boolean isRated(JSONObject item) {
+        return item != null && item.opt("verdict") instanceof Number;
+    }
+
+    private static boolean roundComplete(JSONObject round) {
+        JSONArray items = round == null ? null : round.optJSONArray("items");
+        if (items == null || items.length() == 0) return false;
+        for (int i = 0; i < items.length(); i++) if (!isRated(items.optJSONObject(i))) return false;
+        return true;
+    }
+
+    private static JSONObject accountOf(JSONObject state) {
+        JSONObject a = state.optJSONObject("account");
+        if (a == null) {
+            a = new JSONObject();
+            try { a.put("loggedIn", false).put("uname", "").put("mid", 0); } catch (Exception ignored) {}
+        }
+        return a;
+    }
+
+    private JSONObject getUiStateLocked() {
+        try {
+            JSONObject out = new JSONObject();
+            out.put("configured", isConfiguredLocked());
+            out.put("generating", generating);
+            JSONObject pending = pendingLocked();
+            boolean playable = pending != null && !roundComplete(pending);
+            out.put("error", error == null || playable ? JSONObject.NULL : error);
+            out.put("account", JsonUtil.copy(accountOf(state)));
+            JSONObject undoItem = undoableItemLocked(pending);
+            out.put("canUndo", undoItem != null);
+            out.put("undoBvid", undoItem == null ? "" : undoItem.optString("bvid", ""));
+            JSONObject pref = state.optJSONObject("prefetch");
+            if (pref == null) {
+                out.put("prefetch", JSONObject.NULL);
+            } else {
+                JSONObject po = new JSONObject();
+                po.put("number", JsonUtil.optInt(pref, "number", 0));
+                po.put("status", pref.optString("status", ""));
+                po.put("error", pref.optString("error", ""));
+                out.put("prefetch", po);
+            }
+            if (pending == null) {
+                out.put("round", JSONObject.NULL);
+            } else {
+                JSONObject r = new JSONObject();
+                r.put("number", JsonUtil.optInt(pending, "number", 0));
+                r.put("isComplete", roundComplete(pending));
+                JSONArray arr = new JSONArray();
+                JSONArray items = pending.optJSONArray("items");
+                if (items != null) for (int i = 0; i < items.length(); i++) {
+                    JSONObject it = items.optJSONObject(i);
+                    if (it == null) continue;
+                    JSONObject row = new JSONObject();
+                    row.put("index", i);
+                    row.put("bvid", it.optString("bvid", ""));
+                    row.put("aid", JsonUtil.optLong(it, "aid", 0));
+                    row.put("cid", JsonUtil.optLong(it, "cid", 0));
+                    row.put("title", it.optString("title", ""));
+                    row.put("creator", it.optString("creator", ""));
+                    row.put("coverUrl", it.optString("coverUrl", ""));
+                    row.put("durationSec", JsonUtil.optInt(it, "durationSec", 0));
+                    row.put("duration", JsonUtil.formatDuration(JsonUtil.optInt(it, "durationSec", 0)));
+                    row.put("mode", it.optString("mode", ""));
+                    row.put("why", it.optString("why", ""));
+                    row.put("probe", it.optString("probe", ""));
+                    row.put("verdict", it.has("verdict") ? it.opt("verdict") : JSONObject.NULL);
+                    arr.put(row);
+                }
+                r.put("items", arr);
+                out.put("round", r);
+            }
+            return out;
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    public JSONObject getUiState() {
+        synchronized (lock) { return getUiStateLocked(); }
+    }
+
+    private boolean isConfiguredLocked() {
+        JSONObject s = state.optJSONObject("settings");
+        return s != null && !BiliClient.isBlank(s.optString("apiKey", ""))
+                && !BiliClient.isBlank(s.optString("apiBaseUrl", ""))
+                && !BiliClient.isBlank(s.optString("model", ""));
+    }
+
+    public JSONObject getSettings() {
+        synchronized (lock) { return JsonUtil.copy(state.optJSONObject("settings")); }
+    }
+
+    public JSONObject saveSettings(JSONObject in) throws Exception {
+        synchronized (lock) {
+            JSONObject s = state.optJSONObject("settings");
+            if (s == null) { s = defaultSettings(); state.put("settings", s); }
+            JSONObject ds = defaultSettings();
+            String base = in.optString("apiBaseUrl", s.optString("apiBaseUrl", ds.optString("apiBaseUrl", ""))).trim();
+            if (base.isEmpty()) base = ds.optString("apiBaseUrl", "");
+            s.put("apiBaseUrl", base);
+            s.put("apiKey", in.optString("apiKey", s.optString("apiKey", "")).trim());
+            String model = in.optString("model", s.optString("model", "deepseek-chat")).trim();
+            s.put("model", model.isEmpty() ? "deepseek-chat" : model);
+            s.put("maxDurationMinutes", Math.max(0, Math.min(180, in.optInt("maxDurationMinutes", JsonUtil.optInt(s, "maxDurationMinutes", 20)))));
+            String mode = in.optString("explorationMode", s.optString("explorationMode", "balanced"));
+            if (!("balanced".equals(mode) || "conservative".equals(mode) || "curious".equals(mode))) mode = "balanced";
+            s.put("explorationMode", mode);
+            s.put("enableWebSearch", in.optBoolean("enableWebSearch", s.optBoolean("enableWebSearch", true)));
+            s.put("extraPreferenceNote", in.optString("extraPreferenceNote", s.optString("extraPreferenceNote", "")).trim());
+            s.put("avoidTopics", in.optString("avoidTopics", s.optString("avoidTopics", "")).trim());
+            s.put("maxToolRounds", 20);
+            s.put("maxToolCalls", 70);
+            saveLocked();
+            ledger("settings_updated", new JSONObject().put("model", s.optString("model", "")));
+            return JsonUtil.copy(s);
+        }
+    }
+
+    public String testConnection() throws Exception {
+        JSONObject cfg = getSettings();
+        return OpenAiClient.testConnection(cfg);
+    }
+
+    public JSONObject getMemoryEnvelope() {
+        synchronized (lock) {
+            JSONObject out = new JSONObject();
+            try { out.put("memory", JsonUtil.copy(state.optJSONObject("memory"))); } catch (Exception ignored) {}
+            return out;
+        }
+    }
+
+    public JSONObject deleteMemory(String kind, int index) throws Exception {
+        synchronized (lock) {
+            JSONObject m = state.optJSONObject("memory");
+            if (m != null && ("traits".equals(kind) || "openQuestions".equals(kind) || "searchTips".equals(kind))) {
+                JSONArray arr = m.optJSONArray(kind);
+                if (arr != null && index >= 0 && index < arr.length()) {
+                    arr.remove(index);
+                    try { m.put("updatedAt", System.currentTimeMillis()); } catch (Exception ignored) {}
+                    saveLocked();
+                    ledger("memory_deleted", new JSONObject().put("kind", kind).put("index", index));
+                }
+            }
+            return JsonUtil.copy(state.optJSONObject("memory"));
+        }
+    }
+
+    public JSONObject clearMemory() {
+        synchronized (lock) {
+            try {
+                state.put("memory", defaultMemory());
+                saveLocked();
+                ledger("memory_cleared", new JSONObject());
+            } catch (Exception ignored) {}
+            return state.optJSONObject("memory");
+        }
+    }
+
+    /** 重置轮次、历史和记忆；API 设置、B 站登录 Cookie 保留。 */
+    public JSONObject resetExperiment() throws Exception {
+        synchronized (lock) {
+            // Invalidate any in-flight generation; its result will be discarded by epoch.
+            pipelineEpoch++;
+            generating = false;
+            state.put("rounds", new JSONArray());
+            state.put("memory", defaultMemory());
+            state.remove("prefetch");
+            error = null;
+            saveLocked();
+            ledger("experiment_reset", new JSONObject());
+            return getUiStateLocked();
+        }
+    }
+
+    public JSONObject getHistory() throws Exception {
+        synchronized (lock) {
+            JSONArray out = new JSONArray();
+            JSONArray rounds = state.optJSONArray("rounds");
+            if (rounds != null) {
+                for (int i = rounds.length() - 1; i >= 0; i--) {
+                    JSONObject r = rounds.optJSONObject(i);
+                    if (r == null || !"submitted".equals(r.optString("status", ""))) continue;
+                    JSONObject row = new JSONObject();
+                    row.put("number", JsonUtil.optInt(r, "number", 0));
+                    row.put("submittedAt", JsonUtil.optLong(r, "submittedAt", 0));
+                    row.put("goal", r.optString("goal", ""));
+                    row.put("learned", r.optString("learned", ""));
+                    row.put("uncertain", r.optString("uncertain", ""));
+                    JSONArray its = r.optJSONArray("items");
+                    JSONArray items = new JSONArray();
+                    if (its != null) for (int j = 0; j < its.length(); j++) {
+                        JSONObject it = its.optJSONObject(j);
+                        if (it == null) continue;
+                        JSONObject x = new JSONObject();
+                        x.put("bvid", it.optString("bvid", ""));
+                        x.put("title", it.optString("title", ""));
+                        x.put("creator", it.optString("creator", ""));
+                        x.put("coverUrl", it.optString("coverUrl", ""));
+                        x.put("durationSec", JsonUtil.optInt(it, "durationSec", 0));
+                        x.put("mode", it.optString("mode", ""));
+                        x.put("why", it.optString("why", ""));
+                        x.put("verdict", it.has("verdict") ? it.opt("verdict") : JSONObject.NULL);
+                        x.put("reaction", it.optString("reaction", ""));
+                        items.put(x);
+                    }
+                    row.put("items", items);
+                    out.put(row);
+                }
+            }
+            JSONObject result = new JSONObject();
+            try { result.put("rounds", out); } catch (Exception ignored) {}
+            return result;
+        }
+    }
+
+    public JSONObject feedback(String bvid, int verdict, String source) throws Exception {
+        if (verdict != 0 && verdict != 1) throw new IllegalArgumentException("verdict 只能是 1 或 0");
+        synchronized (lock) {
+            JSONObject round = pendingLocked();
+            if (round == null) throw new IllegalStateException("当前没有待评批次，正在准备下一波。");
+            JSONArray items = round.optJSONArray("items");
+            JSONObject item = null;
+            if (items != null) for (int i = 0; i < items.length(); i++) {
+                JSONObject it = items.optJSONObject(i);
+                if (it != null && bvid.equalsIgnoreCase(it.optString("bvid", ""))) { item = it; break; }
+            }
+            if (item == null) throw new IllegalArgumentException("这条不属于当前批次");
+            boolean like = verdict == 1;
+            String reaction = like ? "like" : ("swipe".equals(source) ? "not_interested" : "dislike");
+            if (isRated(item)) {
+                int oldVerdict = JsonUtil.optInt(item, "verdict", -1);
+                if (oldVerdict == verdict) return getUiStateLocked();
+                if (roundComplete(round)) throw new IllegalStateException("这一轮已完成并提交，不能再改票。");
+                item.put("verdict", verdict);
+                item.put("reaction", reaction);
+                item.put("consumptionState", like ? "partial" : "not_started");
+                JSONObject lv = new JSONObject();
+                lv.put("round", JsonUtil.optInt(round, "number", 0));
+                lv.put("bvid", item.optString("bvid", bvid));
+                lv.put("from", oldVerdict);
+                lv.put("to", verdict);
+                lv.put("at", System.currentTimeMillis());
+                state.put("lastVote", lv);
+                saveLocked();
+                JSONObject ev = new JSONObject();
+                ev.put("round", JsonUtil.optInt(round, "number", 0));
+                ev.put("bvid", item.optString("bvid", bvid));
+                ev.put("from", oldVerdict);
+                ev.put("to", verdict);
+                ev.put("source", source == null ? "button" : source);
+                ledger("mobile_verdict_changed", ev);
+                return getUiStateLocked();
+            }
+            item.put("verdict", verdict);
+            item.put("reaction", reaction);
+            item.put("consumptionState", like ? "partial" : "not_started");
+            JSONObject lv = new JSONObject();
+            lv.put("round", JsonUtil.optInt(round, "number", 0));
+            lv.put("bvid", item.optString("bvid", bvid));
+            lv.put("from", JSONObject.NULL);
+            lv.put("to", verdict);
+            lv.put("at", System.currentTimeMillis());
+            state.put("lastVote", lv);
+            saveLocked();
+            JSONObject ev = new JSONObject();
+            ev.put("round", JsonUtil.optInt(round, "number", 0));
+            ev.put("bvid", item.optString("bvid", bvid));
+            ev.put("verdict", verdict);
+            ev.put("reaction", reaction);
+            ev.put("source", source == null ? "button" : source);
+            ledger("mobile_verdict", ev);
+            if (roundComplete(round)) advancePipelineLocked();
+            return getUiStateLocked();
+        }
+    }
+
+    private JSONObject undoableItemLocked(JSONObject round) {
+        if (round == null || roundComplete(round)) return null;
+        JSONArray items = round.optJSONArray("items");
+        if (items == null) return null;
+        JSONObject lv = state.optJSONObject("lastVote");
+        if (lv != null && JsonUtil.optInt(lv, "round", -1) == JsonUtil.optInt(round, "number", 0)) {
+            String lvBvid = lv.optString("bvid", "");
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject it = items.optJSONObject(i);
+                if (it != null && lvBvid.equalsIgnoreCase(it.optString("bvid", ""))
+                        && isRated(it) && JsonUtil.optInt(it, "verdict", -1) == JsonUtil.optInt(lv, "to", -2))
+                    return it;
+            }
+        }
+        // Old state created before lastVote existed: fall back to the highest rated index.
+        for (int i = items.length() - 1; i >= 0; i--) {
+            JSONObject it = items.optJSONObject(i);
+            if (isRated(it)) return it;
+        }
+        return null;
+    }
+
+    /** Undo the most recent vote in the still-open current round; never an already-submitted round. */
+    public JSONObject undoLastVote() throws Exception {
+        synchronized (lock) {
+            JSONObject round = pendingLocked();
+            if (round == null) throw new IllegalStateException("当前没有可撤回的票。");
+            if (roundComplete(round)) throw new IllegalStateException("这一轮已完成并提交，不能再撤回。");
+            JSONObject item = undoableItemLocked(round);
+            if (item == null) throw new IllegalStateException("这一轮还没有可撤回的票。");
+            int oldVerdict = JsonUtil.optInt(item, "verdict", -1);
+            int restore = -1;
+            JSONObject lv = state.optJSONObject("lastVote");
+            if (lv != null && JsonUtil.optInt(lv, "round", -1) == JsonUtil.optInt(round, "number", 0)
+                    && lv.optString("bvid", "").equalsIgnoreCase(item.optString("bvid", ""))
+                    && JsonUtil.optInt(lv, "to", -2) == oldVerdict
+                    && !lv.isNull("from")) {
+                int from = JsonUtil.optInt(lv, "from", -1);
+                if (from == 0 || from == 1) restore = from;
+            }
+            if (restore == 1 || restore == 0) {
+                item.put("verdict", restore);
+                item.put("reaction", restore == 1 ? "like" : "dislike");
+                item.put("consumptionState", restore == 1 ? "partial" : "not_started");
+            } else {
+                item.put("verdict", JSONObject.NULL);
+                item.put("reaction", "");
+                item.put("consumptionState", "not_started");
+            }
+            state.remove("lastVote");
+            saveLocked();
+            JSONObject ev = new JSONObject();
+            ev.put("round", JsonUtil.optInt(round, "number", 0));
+            ev.put("bvid", item.optString("bvid", ""));
+            ev.put("from", oldVerdict);
+            ev.put("to", restore >= 0 ? (Object) restore : JSONObject.NULL);
+            ledger("mobile_verdict_undone", ev);
+            return getUiStateLocked();
+        }
+    }
+
+    public JSONObject requestGenerate() throws Exception {
+        synchronized (lock) {
+            if (!isConfiguredLocked()) throw new IllegalArgumentException("请先在设置里填写云端 API（Base URL、API Key、模型）。");
+            JSONObject pending = pendingLocked();
+            if (pending != null) {
+                advancePipelineLocked();
+                return getUiStateLocked();
+            }
+            if (generating) return getUiStateLocked();
+            JSONObject pref = state.optJSONObject("prefetch");
+            if (pref != null && "ready".equals(pref.optString("status", ""))) {
+                JSONObject ready = pref.optJSONObject("round");
+                if (ready != null) {
+                    ready.put("status", "pending");
+                    state.getJSONArray("rounds").put(ready);
+                    state.remove("prefetch");
+                    error = null;
+                    saveLocked();
+                    ledger("prefetch_promoted", roundSummary(ready));
+                    advancePipelineLocked();
+                    return getUiStateLocked();
+                }
+            }
+            generating = true;
+            error = null;
+            state.remove("prefetch");
+            final long epoch = pipelineEpoch;
+            final JSONObject snap = JsonUtil.copy(state);
+            final int next = nextRoundNumberLocked();
+            final JSONObject cfg = JsonUtil.copy(state.optJSONObject("settings"));
+            worker.submit(() -> generateOnly(epoch, snap, cfg, next));
+            return getUiStateLocked();
+        }
+    }
+
+    private int nextRoundNumberLocked() {
+        int max = 0;
+        JSONArray rounds = state.optJSONArray("rounds");
+        if (rounds != null) for (int i = 0; i < rounds.length(); i++) {
+            JSONObject r = rounds.optJSONObject(i);
+            if (r != null) max = Math.max(max, JsonUtil.optInt(r, "number", 0));
+        }
+        return max + 1;
+    }
+
+    private int nextRoundNumber(JSONObject snap) {
+        int max = 0;
+        JSONArray rounds = snap.optJSONArray("rounds");
+        if (rounds != null) for (int i = 0; i < rounds.length(); i++) {
+            JSONObject r = rounds.optJSONObject(i);
+            if (r != null) max = Math.max(max, JsonUtil.optInt(r, "number", 0));
+        }
+        return max + 1;
+    }
+
+    private boolean hasSubmittedFeedbackLocked() {
+        JSONArray rounds = state.optJSONArray("rounds");
+        if (rounds != null) for (int i = 0; i < rounds.length(); i++) {
+            JSONObject r = rounds.optJSONObject(i);
+            if (r != null && "submitted".equals(r.optString("status", ""))) return true;
+        }
+        return false;
+    }
+
+    private JSONObject firstRatedLocked() {
+        JSONArray rounds = state.optJSONArray("rounds");
+        if (rounds != null) for (int i = 0; i < rounds.length(); i++) {
+            JSONObject r = rounds.optJSONObject(i);
+            if (r != null && "rated".equals(r.optString("status", ""))) return r;
+        }
+        return null;
+    }
+
+    /** Restore an interrupted pipeline: in-memory workers are gone, persisted flags are not. */
+    private void recoverPipelineLocked() {
+        JSONObject pref = state.optJSONObject("prefetch");
+        if (pref != null && "generating".equals(pref.optString("status", ""))) {
+            try {
+                pref.put("status", "failed");
+                pref.put("error", "上次预取被中断，下一波会重新准备。");
+            } catch (Exception ignored) {}
+        }
+        advancePipelineLocked();
+    }
+
+    /**
+     * Single scheduler for the one-round-ahead pipeline. One worker is active
+     * at a time. While A is displayed, B (from earlier feedback) is prefetched.
+     * When A completes, B is promoted immediately; a worker reflects A and
+     * prefetches C in the background while B is being watched.
+     */
+    private void advancePipelineLocked() {
+        if (generating) return;
+        JSONObject pending = pendingLocked();
+        JSONObject rated = firstRatedLocked();
+        if (rated != null) {
+            generating = true;
+            error = null;
+            final long epoch = pipelineEpoch;
+            worker.submit(() -> recoverRated(epoch));
+            return;
+        }
+        if (pending == null) return;
+        JSONObject pref = state.optJSONObject("prefetch");
+        if (roundComplete(pending)) {
+            if (pref != null && "ready".equals(pref.optString("status", ""))
+                    && pref.optInt("number", -1) == JsonUtil.optInt(pending, "number", -1) + 1
+                    && pref.optJSONObject("round") != null) {
+                try {
+                JSONObject nextRound = pref.optJSONObject("round");
+                final int completedNumber = JsonUtil.optInt(pending, "number", 0);
+                pending.put("status", "rated");
+                pending.put("ratedAt", System.currentTimeMillis());
+                nextRound.put("status", "pending");
+                state.getJSONArray("rounds").put(nextRound);
+                state.remove("prefetch");
+                error = null;
+                saveLocked();
+                JSONObject ev = new JSONObject();
+                ev.put("fromRound", completedNumber);
+                ev.put("round", JsonUtil.optInt(nextRound, "number", 0));
+                ledger("prefetch_promoted", ev);
+                final long epoch = pipelineEpoch;
+                final JSONObject stateSnap = JsonUtil.copy(state);
+                final JSONObject completedSnap = JsonUtil.copy(pending);
+                final JSONObject cfg = JsonUtil.copy(state.optJSONObject("settings"));
+                generating = true;
+                worker.submit(() -> reflectAndPrefetch(epoch, stateSnap, completedSnap, cfg));
+                return;
+                } catch (Exception e) {
+                    generating = false;
+                    error = errorMessage(e);
+                    return;
+                }
+            }
+            if (pref != null && "generating".equals(pref.optString("status", ""))) return;
+            // First round, or prefetch failed/interrupted: no ready batch, so the
+            // legacy blocking path has to reflect and generate the next one.
+            state.remove("prefetch");
+            generating = true;
+            error = null;
+            final long epoch = pipelineEpoch;
+            final JSONObject snap = JsonUtil.copy(state);
+            final int number = JsonUtil.optInt(pending, "number", 0);
+            final JSONObject roundSnap = JsonUtil.copy(pending);
+            final JSONObject cfg = JsonUtil.copy(state.optJSONObject("settings"));
+            worker.submit(() -> finalizeAndGenerate(epoch, snap, roundSnap, cfg));
+            return;
+        }
+        if (!hasSubmittedFeedbackLocked()) return;
+        if (pref != null && pref.optInt("number", -1) == JsonUtil.optInt(pending, "number", 0) + 1) {
+            String status = pref.optString("status", "");
+            if ("generating".equals(status) || "ready".equals(status)) return;
+        }
+        startPrefetchLocked(JsonUtil.optInt(pending, "number", 0) + 1);
+    }
+
+    private void startPrefetchLocked(int number) {
+        if (generating || !isConfiguredLocked()) return;
+        generating = true;
+        error = null;
+        final long epoch = pipelineEpoch;
+        final JSONObject snap = JsonUtil.copy(state);
+        final JSONObject cfg = JsonUtil.copy(state.optJSONObject("settings"));
+        try {
+            JSONObject pref = new JSONObject();
+            pref.put("number", number);
+            pref.put("status", "generating");
+            pref.put("startedAt", System.currentTimeMillis());
+            pref.put("error", "");
+            state.put("prefetch", pref);
+            saveLocked();
+        } catch (Exception e) {
+            generating = false;
+            error = errorMessage(e);
+            return;
+        }
+        worker.submit(() -> prefetchOnly(epoch, snap, cfg, number));
+    }
+
+    private void generateOnly(long epoch, JSONObject snap, JSONObject cfg, int nextNumber) {
+        List<String> trace = new ArrayList<>();
+        try {
+            JSONObject round = agent.generateRound(snap, cfg, nextNumber, trace);
+            synchronized (lock) {
+                if (epoch != pipelineEpoch) return;
+                if (pendingLocked() == null) {
+                    round.put("status", "pending");
+                    state.getJSONArray("rounds").put(round);
+                    saveLocked();
+                    ledger("agent_generation_trace", new JSONObject().put("round", nextNumber).put("trace", JsonUtil.fromStrings(trace)));
+                    ledger("round_generated", roundSummary(round));
+                }
+                generating = false;
+                error = null;
+                advancePipelineLocked();
+            }
+        } catch (Exception e) {
+            synchronized (lock) {
+                if (epoch != pipelineEpoch) return;
+                generating = false;
+                error = errorMessage(e);
+            }
+            try { ledger("agent_generation_failed", new JSONObject().put("round", nextNumber).put("trace", JsonUtil.fromStrings(trace))); } catch (Exception ignored) {}
+        }
+    }
+
+    private void prefetchOnly(long epoch, JSONObject snap, JSONObject cfg, int number) {
+        List<String> trace = new ArrayList<>();
+        try {
+            JSONObject round = agent.generateRound(snap, cfg, number, trace);
+            synchronized (lock) {
+                if (epoch != pipelineEpoch) return;
+                JSONObject pref = state.optJSONObject("prefetch");
+                if (pref == null || pref.optInt("number", 0) != number) return;
+                pref.put("round", round);
+                pref.put("status", "ready");
+                pref.put("finishedAt", System.currentTimeMillis());
+                pref.put("error", "");
+                saveLocked();
+                ledger("agent_generation_trace", new JSONObject().put("round", number).put("trace", JsonUtil.fromStrings(trace)));
+                ledger("round_prefetched", roundSummary(round));
+                generating = false;
+                error = null;
+                advancePipelineLocked();
+            }
+        } catch (Exception e) {
+            synchronized (lock) {
+                if (epoch != pipelineEpoch) return;
+                JSONObject pref = state.optJSONObject("prefetch");
+                if (pref != null && pref.optInt("number", 0) == number) {
+                    try {
+                        pref.put("status", "failed");
+                        pref.put("error", errorMessage(e));
+                        pref.put("finishedAt", System.currentTimeMillis());
+                        saveLocked();
+                    } catch (Exception ignored) {}
+                }
+                generating = false;
+                JSONObject p = pendingLocked();
+                if (p != null && roundComplete(p)) advancePipelineLocked();
+            }
+            try { ledger("prefetch_failed", new JSONObject().put("round", number).put("error", errorMessage(e)).put("trace", JsonUtil.fromStrings(trace))); } catch (Exception ignored) {}
+        }
+    }
+
+    /** Reflection failed-but-continue is deliberate: never lose a completed round's history. */
+    private boolean markRoundSubmittedLocked(int number, JSONObject newMemory, String warning, List<String> trace) throws Exception {
+        JSONObject live = roundByNumberLocked(number);
+        if (live == null) throw new IllegalStateException("当前批次已不存在");
+        if (newMemory != null) {
+            state.put("memory", newMemory);
+            live.put("learned", newMemory.optString("lastLearned", ""));
+            live.put("uncertain", newMemory.optString("lastUncertain", ""));
+        }
+        live.put("status", "submitted");
+        live.put("submittedAt", System.currentTimeMillis());
+        saveLocked();
+        ledger("round_submitted", roundSummary(live));
+        JSONObject mu = new JSONObject();
+        mu.put("round", number);
+        mu.put("warning", warning == null ? "" : warning);
+        JSONObject memory = state.optJSONObject("memory");
+        mu.put("traits", memory == null || memory.optJSONArray("traits") == null ? 0 : memory.optJSONArray("traits").length());
+        mu.put("openQuestions", memory == null || memory.optJSONArray("openQuestions") == null ? 0 : memory.optJSONArray("openQuestions").length());
+        ledger("memory_updated", mu);
+        return true;
+    }
+
+    private void finalizeAndGenerate(long epoch, JSONObject snap, JSONObject roundSnap, JSONObject cfg) {
+        List<String> trace = new ArrayList<>();
+        int number = JsonUtil.optInt(roundSnap, "number", 0);
+        try {
+            JSONObject newMemory = null;
+            String warning = "";
+            try {
+                newMemory = agent.reflect(snap, cfg, roundSnap, trace);
+            } catch (Exception e) {
+                warning = errorMessage(e);
+                trace.add("reflection failed: " + warning);
+            }
+            JSONObject freshSnap;
+            synchronized (lock) {
+                if (epoch != pipelineEpoch) return;
+                markRoundSubmittedLocked(number, newMemory, warning, trace);
+                freshSnap = JsonUtil.copy(state);
+            }
+            int next = nextRoundNumber(freshSnap);
+            trace.add("start round=" + next + " after round " + number + " (blocking fallback)");
+            JSONObject newRound = agent.generateRound(freshSnap, cfg, next, trace);
+            synchronized (lock) {
+                if (epoch != pipelineEpoch) return;
+                if (pendingLocked() == null) {
+                    newRound.put("status", "pending");
+                    state.getJSONArray("rounds").put(newRound);
+                    saveLocked();
+                    ledger("agent_generation_trace", new JSONObject().put("round", next).put("trace", JsonUtil.fromStrings(trace)));
+                    ledger("round_generated", roundSummary(newRound));
+                }
+                generating = false;
+                error = null;
+                advancePipelineLocked();
+            }
+        } catch (Exception e) {
+            synchronized (lock) {
+                if (epoch != pipelineEpoch) return;
+                generating = false;
+                error = errorMessage(e);
+            }
+            try { ledger("agent_generation_failed", new JSONObject().put("round", number + 1).put("trace", JsonUtil.fromStrings(trace))); } catch (Exception ignored) {}
+        }
+    }
+
+    /**
+     * Runs while the next prefetched batch is already on screen: reflect the
+     * round the user just finished, then prepare the following batch.
+     */
+    private void reflectAndPrefetch(long epoch, JSONObject snap, JSONObject completedSnap, JSONObject cfg) {
+        List<String> trace = new ArrayList<>();
+        int number = JsonUtil.optInt(completedSnap, "number", 0);
+        try {
+            JSONObject newMemory = null;
+            String warning = "";
+            try {
+                newMemory = agent.reflect(snap, cfg, completedSnap, trace);
+            } catch (Exception e) {
+                warning = errorMessage(e);
+                trace.add("reflection failed: " + warning);
+            }
+            JSONObject freshSnap;
+            synchronized (lock) {
+                if (epoch != pipelineEpoch) return;
+                markRoundSubmittedLocked(number, newMemory, warning, trace);
+                freshSnap = JsonUtil.copy(state);
+            }
+            int next = nextRoundNumber(freshSnap);
+            trace.add("prefetch round=" + next + " while watching round " + (number + 1));
+            JSONObject nextRound = agent.generateRound(freshSnap, cfg, next, trace);
+            synchronized (lock) {
+                if (epoch != pipelineEpoch) return;
+                JSONObject pending = pendingLocked();
+                if (pending != null) {
+                    JSONObject pref = new JSONObject();
+                    pref.put("number", next);
+                    pref.put("status", "ready");
+                    pref.put("round", nextRound);
+                    pref.put("startedAt", System.currentTimeMillis());
+                    pref.put("finishedAt", System.currentTimeMillis());
+                    pref.put("error", "");
+                    state.put("prefetch", pref);
+                    saveLocked();
+                    ledger("agent_generation_trace", new JSONObject().put("round", next).put("trace", JsonUtil.fromStrings(trace)));
+                    ledger("round_prefetched", roundSummary(nextRound));
+                }
+                error = null;
+                generating = false;
+                advancePipelineLocked();
+            }
+        } catch (Exception e) {
+            synchronized (lock) {
+                if (epoch != pipelineEpoch) return;
+                if (pendingLocked() != null && state.optJSONObject("prefetch") == null) {
+                    try {
+                        JSONObject pref = new JSONObject();
+                        pref.put("number", nextRoundNumberLocked());
+                        pref.put("status", "failed");
+                        pref.put("error", errorMessage(e));
+                        state.put("prefetch", pref);
+                        saveLocked();
+                    } catch (Exception ignored) {}
+                }
+                generating = false;
+                if (firstRatedLocked() != null) advancePipelineLocked();
+            }
+            try { ledger("prefetch_failed", new JSONObject().put("round", number + 1).put("error", errorMessage(e)).put("trace", JsonUtil.fromStrings(trace))); } catch (Exception ignored) {}
+        }
+    }
+
+    /** After a crash between promotion and reflection, recover the unreflected rounds. */
+    private void recoverRated(long epoch) {
+        List<String> trace = new ArrayList<>();
+        try {
+            while (true) {
+                JSONObject rated;
+                JSONObject snap;
+                JSONObject cfg;
+                synchronized (lock) {
+                    if (epoch != pipelineEpoch) return;
+                    rated = firstRatedLocked();
+                    if (rated == null) break;
+                    snap = JsonUtil.copy(state);
+                    cfg = JsonUtil.copy(state.optJSONObject("settings"));
+                }
+                JSONObject roundSnap = JsonUtil.copy(rated);
+                JSONObject newMemory = null;
+                String warning = "";
+                try {
+                    newMemory = agent.reflect(snap, cfg, roundSnap, trace);
+                } catch (Exception e) {
+                    warning = errorMessage(e);
+                    trace.add("recovery reflection failed: " + warning);
+                }
+                synchronized (lock) {
+                    if (epoch != pipelineEpoch) return;
+                    int number = JsonUtil.optInt(roundSnap, "number", 0);
+                    markRoundSubmittedLocked(number, newMemory, warning, trace);
+                    trace.add("recovered reflection round=" + number);
+                }
+            }
+            synchronized (lock) {
+                if (epoch != pipelineEpoch) return;
+                generating = false;
+                error = null;
+                advancePipelineLocked();
+            }
+        } catch (Exception e) {
+            synchronized (lock) {
+                if (epoch != pipelineEpoch) return;
+                generating = false;
+                error = errorMessage(e);
+            }
+        }
+    }
+
+    private JSONObject roundSummary(JSONObject round) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("round", JsonUtil.optInt(round, "number", 0));
+            o.put("goal", round.optString("goal", ""));
+            JSONArray items = round.optJSONArray("items");
+            o.put("count", items == null ? 0 : items.length());
+            return o;
+        } catch (Exception e) { return new JSONObject(); }
+    }
+
+    private static String errorMessage(Exception e) {
+        String m = e.getMessage();
+        if (m == null || m.trim().isEmpty()) m = e.toString();
+        return m;
+    }
+
+    // ------------------------------------------------------------ account / login
+
+    public JSONObject getBiliStatus(boolean refresh) throws Exception {
+        if (refresh) {
+            JSONObject a = bili.accountStatus();
+            synchronized (lock) {
+                state.put("account", a);
+                saveLocked();
+                return JsonUtil.copy(a);
+            }
+        }
+        synchronized (lock) { return JsonUtil.copy(accountOf(state)); }
+    }
+
+    public JSONObject beginQrLogin() throws Exception {
+        JSONObject q = bili.generateQr();
+        synchronized (lock) {
+            qrKey = q.optString("qrcodeKey", "");
+            qrUrl = q.optString("url", "");
+            qrImage = q.optString("imageDataUrl", "");
+        }
+        return q;
+    }
+
+    public JSONObject pollQrLogin(String key) throws Exception {
+        if (key == null || key.isEmpty()) {
+            synchronized (lock) { key = qrKey; }
+        }
+        JSONObject result = bili.pollQr(key);
+        if ("confirmed".equals(result.optString("status", ""))) {
+            JSONObject account = result.optJSONObject("account");
+            if (account == null) account = bili.accountStatus();
+            synchronized (lock) {
+                state.put("account", account);
+                saveLocked();
+                ledger("bili_login", new JSONObject().put("mid", JsonUtil.optLong(account, "mid", 0)));
+            }
+        }
+        return result;
+    }
+
+    public JSONObject logoutBili() throws Exception {
+        bili.logout();
+        synchronized (lock) {
+            state.put("account", new JSONObject().put("loggedIn", false).put("uname", "").put("mid", 0));
+            saveLocked();
+            ledger("bili_logout", new JSONObject());
+            return JsonUtil.copy(accountOf(state));
+        }
+    }
+
+    public BiliClient bili() { return bili; }
+
+    public void shutdown() {
+        try { worker.shutdownNow(); } catch (Exception ignored) {}
+    }
+}
