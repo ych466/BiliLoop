@@ -362,9 +362,70 @@ public class BiliClient {
                 c.put("creator", o.optString("author", ""));
                 c.put("coverUrl", JsonUtil.normalizeUrl(o.optString("pic", "")));
                 c.put("durationSec", JsonUtil.parseDurationText(o.optString("duration", "")));
+                c.put("pubdate", JsonUtil.optLong(o, "pubdate", JsonUtil.optLong(o, "senddate", 0)));
                 c.put("source", "搜索「" + o.optString("keyword", "") + "」");
                 out.put(c);
             } catch (Exception ignored) {}
+        }
+        return out;
+    }
+
+    /** Real-time popular feed; these are current hot videos, not all-time classics. */
+    public synchronized JSONArray hotVideos(int limit) throws Exception {
+        ensureBuvid();
+        int ps = Math.max(5, Math.min(30, limit <= 0 ? 20 : limit));
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put("ps", String.valueOf(ps));
+        params.put("pn", "1");
+        JSONObject r = request("GET", "https://api.bilibili.com/x/web-interface/popular", params, null, HOME, false);
+        if (JsonUtil.optInt(r, "code", -1) != 0) throw new IOException("读取实时热门榜失败：" + apiError(r, "popular"));
+        JSONObject d = r.optJSONObject("data");
+        JSONArray arr = d == null ? null : d.optJSONArray("list");
+        JSONArray out = new JSONArray();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length() && out.length() < ps; i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null || o.optString("bvid", "").isEmpty()) continue;
+            JSONObject owner = o.optJSONObject("owner");
+            JSONObject stat = o.optJSONObject("stat");
+            JSONObject c = new JSONObject();
+            c.put("bvid", o.optString("bvid", ""));
+            c.put("aid", JsonUtil.optLong(o, "aid", 0));
+            c.put("title", JsonUtil.stripHtml(o.optString("title", "")));
+            c.put("creator", owner == null ? "" : owner.optString("name", ""));
+            c.put("coverUrl", JsonUtil.normalizeUrl(o.optString("pic", "")));
+            c.put("durationSec", JsonUtil.optInt(o, "duration", 0));
+            c.put("pubdate", JsonUtil.optLong(o, "pubdate", 0));
+            c.put("viewCount", stat == null ? 0 : JsonUtil.optLong(stat, "view", 0));
+            c.put("isHot", true);
+            c.put("source", "B站实时热门榜");
+            out.put(c);
+        }
+        return out;
+    }
+
+    /** Current Bilibili hot search terms; useful for "what is happening now" searches. */
+    public synchronized JSONArray hotKeywords(int limit) throws Exception {
+        ensureBuvid();
+        int n = Math.max(3, Math.min(20, limit <= 0 ? 10 : limit));
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put("limit", "20");
+        JSONObject r = request("GET", "https://api.bilibili.com/x/web-interface/search/square", params, null, HOME, false);
+        if (JsonUtil.optInt(r, "code", -1) != 0) throw new IOException("读取实时热搜失败：" + apiError(r, "search square"));
+        JSONObject d = r.optJSONObject("data");
+        JSONObject trending = d == null ? null : d.optJSONObject("trending");
+        JSONArray arr = trending == null ? null : trending.optJSONArray("list");
+        JSONArray out = new JSONArray();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length() && out.length() < n; i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            String kw = o.optString("show_name", o.optString("keyword", "")).trim();
+            if (kw.isEmpty()) continue;
+            JSONObject row = new JSONObject();
+            row.put("keyword", kw);
+            row.put("heatScore", JsonUtil.optLong(o, "heat_score", 0));
+            out.put(row);
         }
         return out;
     }
@@ -387,6 +448,7 @@ public class BiliClient {
         out.put("creator", owner == null ? "" : owner.optString("name", ""));
         out.put("creatorMid", owner == null ? 0 : JsonUtil.optLong(owner, "mid", 0));
         out.put("durationSec", JsonUtil.optInt(d, "duration", 0));
+        out.put("pubdate", JsonUtil.optLong(d, "pubdate", 0));
         out.put("description", d.optString("desc", ""));
         out.put("coverUrl", JsonUtil.normalizeUrl(d.optString("pic", "")));
         out.put("viewCount", stat == null ? 0 : JsonUtil.optLong(stat, "view", 0));
@@ -418,6 +480,7 @@ public class BiliClient {
                 c.put("creator", owner == null ? "" : owner.optString("name", ""));
                 c.put("coverUrl", JsonUtil.normalizeUrl(o.optString("pic", "")));
                 c.put("durationSec", JsonUtil.optInt(o, "duration", 0));
+                c.put("pubdate", JsonUtil.optLong(o, "pubdate", 0));
                 c.put("source", "相关推荐");
                 out.put(c);
             } catch (Exception ignored) {}

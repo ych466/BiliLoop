@@ -189,8 +189,10 @@ public class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         if (webView == null) { super.onBackPressed(); return; }
-        webView.evaluateJavascript("(window.onAndroidBack && window.onAndroidBack()) ? 'true' : 'false'", value -> {
-            if (!"true".equals(value)) finish();
+        // evaluateJavascript JSON-encodes the return value; a JS string 'true'
+        // comes back as "\"true\"". Return a boolean and accept both forms.
+        webView.evaluateJavascript("!!(window.onAndroidBack && window.onAndroidBack())", value -> {
+            if (value == null || !value.contains("true")) finish();
         });
     }
 

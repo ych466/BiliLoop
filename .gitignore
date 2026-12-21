@@ -25,3 +25,16 @@ state.json
 *.log
 .DS_Store
 Thumbs.db
+
+# Local toolchain/runtime caches (never commit)
+.android/
+.tools/
+.appdata/
+.dotnet/
+.dotnet-home/
+.nuget/
+.nuget-local/
+.runtime-data/
+.runtime-data2/
+.tmp/
+phone-api.txt

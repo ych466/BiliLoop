@@ -13,6 +13,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.text.SimpleDateFormat;
+import java.util.Date;
 
 /**
  * The recommendation researcher and memory reflection. It uses the same
@@ -27,7 +29,8 @@ class LoopAgent {
     }
 
     JSONObject generateRound(JSONObject state, JSONObject settings, int roundNumber, List<String> trace) throws Exception {
-        List<String> requiredModes = Prompts.requiredModes(roundNumber, settings.optString("explorationMode", "balanced"));
+        JSONObject plan = TasteLedger.buildPlan(state, roundNumber, settings);
+        List<String> requiredModes = TasteLedger.modesFromPlan(plan);
         JSONObject memory = state.optJSONObject("memory");
         HashSet<String> seen = new HashSet<>();
         JSONArray oldRounds = state.optJSONArray("rounds");
@@ -57,7 +60,7 @@ class LoopAgent {
             }
         }
 
-        String userContent = Prompts.agentUser(state, settings, roundNumber, requiredModes);
+        String userContent = Prompts.agentUser(state, settings, roundNumber, requiredModes, plan);
         if (favorites != null && favorites.length() > 0)
             userContent += "\n\n" + Prompts.favoriteSeeds(favorites);
         JSONArray messages = new JSONArray();
@@ -74,6 +77,7 @@ class LoopAgent {
         boolean convergeReminded = false;
         String lastSubmitError = null;
         trace.add("start round=" + roundNumber + " required=" + Prompts.modeSummary(requiredModes) +
+                " planQ=" + plan.optString("question", "") +
                 " favoriteSeeds=" + (favorites == null ? 0 : favorites.length()));
 
         for (int step = 0; step < maxRounds; step++) {
@@ -134,13 +138,16 @@ class LoopAgent {
                 }
 
                 if ("submit_batch".equals(name)) {
-                    ValidationResult vr = validateSubmit(args, requiredModes, settings, candidates, details, seen);
+                    ValidationResult vr = validateSubmit(args, requiredModes, settings, candidates, details, seen, state, roundNumber);
                     if (vr.error == null) {
                         trace.add("submit_batch accepted");
                         JSONObject toolResult = new JSONObject();
                         toolResult.put("ok", true);
                         messages.put(toolMessage(callId, name, toolResult.toString()));
                         vr.round.put("number", roundNumber);
+                        vr.round.put("experimentPlan", plan);
+                        JSONObject critic = critiqueDraft(vr.round, details, settings, trace);
+                        if (critic != null) vr.round.put("critic", critic);
                         return vr.round;
                     }
                     lastSubmitError = vr.error;
@@ -184,13 +191,14 @@ class LoopAgent {
                 if (c == null) continue;
                 String bvid = c.optString("bvid", "");
                 if (bvid.isEmpty()) continue;
-                c.put("source", "搜索「" + query + "」");
+                c.put("source", "搜索「" + query + "」" + (latest ? "（最新发布）" : ""));
+                c.put("latestSearch", latest);
                 if (!candidates.containsKey(bvid.toUpperCase(Locale.ROOT))) candidates.put(bvid.toUpperCase(Locale.ROOT), c);
             }
             JSONArray compact = new JSONArray();
             for (int i = 0; i < list.length() && i < 16; i++) compact.put(compactCandidate(list.optJSONObject(i)));
             out.put("ok", true);
-            out.put("source", "搜索「" + query + "」");
+            out.put("source", "搜索「" + query + "」" + (latest ? "（最新发布）" : ""));
             out.put("returned", compact.length());
             out.put("items", compact);
             return out;
@@ -212,6 +220,44 @@ class LoopAgent {
             out.put("items", compact);
             return out;
         }
+        if ("bili_hot".equals(name)) {
+            int limit = clamp(args.optInt("limit", 20), 5, 30);
+            JSONArray list = bili.hotVideos(limit);
+            for (int i = 0; i < list.length(); i++) {
+                JSONObject c = list.optJSONObject(i);
+                if (c == null) continue;
+                String id = c.optString("bvid", "").toUpperCase(Locale.ROOT);
+                if (id.isEmpty()) continue;
+                if (!candidates.containsKey(id)) {
+                    candidates.put(id, c);
+                } else {
+                    JSONObject existing = candidates.get(id);
+                    if (existing != null) {
+                        existing.put("isHot", true);
+                        existing.put("source", c.optString("source", "B站实时热门榜"));
+                    }
+                }
+                JSONObject known = details.get(id);
+                if (known != null) {
+                    known.put("isHot", true);
+                    known.put("source", c.optString("source", "B站实时热门榜"));
+                }
+            }
+            JSONArray compact = new JSONArray();
+            for (int i = 0; i < list.length(); i++) compact.put(compactCandidate(list.optJSONObject(i)));
+            out.put("ok", true);
+            out.put("source", "B站实时热门榜（当前热门，不等于经典）");
+            out.put("returned", compact.length());
+            out.put("items", compact);
+            return out;
+        }
+        if ("bili_hot_keywords".equals(name)) {
+            JSONArray list = bili.hotKeywords(args.optInt("limit", 10));
+            out.put("ok", true);
+            out.put("source", "B站实时热搜词（供搜索当下热点，不是视频）");
+            out.put("keywords", list);
+            return out;
+        }
         if ("bili_video_detail".equals(name)) {
             String bvid = args.optString("bvid", "").trim();
             String key = bvid.toUpperCase(Locale.ROOT);
@@ -220,6 +266,8 @@ class LoopAgent {
             details.put(bvid.toUpperCase(Locale.ROOT), info);
             JSONObject candidate = candidates.get(key);
             if (candidate != null) {
+                info.put("source", candidate.optString("source", info.optString("source", "")));
+                if (candidate.optBoolean("isHot", false)) info.put("isHot", true);
                 // Keep candidate source but upgrade its metadata with verified fields.
                 candidate.put("title", info.optString("title", candidate.optString("title", "")));
                 candidate.put("creator", info.optString("creator", ""));
@@ -230,6 +278,9 @@ class LoopAgent {
             int maxMin = JsonUtil.optInt(settings, "maxDurationMinutes", 20);
             compact.put("within_duration", maxMin <= 0 || JsonUtil.optInt(info, "durationSec", 0) <= maxMin * 60);
             compact.put("duration", JsonUtil.formatDuration(JsonUtil.optInt(info, "durationSec", 0)));
+            compact.put("published", publishedDate(info.optLong("pubdate", 0)));
+            compact.put("age_days", ageDays(info.optLong("pubdate", 0)));
+            compact.put("is_hot", info.optBoolean("isHot", false));
             compact.put("description", JsonUtil.truncate(compact.optString("description", ""), 700));
             out.put("ok", true);
             out.put("video", compact);
@@ -351,14 +402,29 @@ class LoopAgent {
 
     private ValidationResult validateSubmit(JSONObject args, List<String> requiredModes, JSONObject settings,
                                             Map<String, JSONObject> candidates, Map<String, JSONObject> details,
-                                            Set<String> seen) {
+                                            Set<String> seen, JSONObject state, int roundNumber) {
         try {
             JSONArray items = args.optJSONArray("items");
             if (items == null || items.length() != 5) return ValidationResult.error("items 必须恰好 5 条。");
+            String goalText = args.optString("goal", "").trim();
+            if (goalText.length() < 4) return ValidationResult.error("goal 不能为空：请写清本轮主要想验证什么。");
+            String searchSummary = args.optString("search_summary", "").trim();
+            if (searchSummary.length() < 12) return ValidationResult.error("search_summary 必须至少 12 字，写清本轮试过哪些搜索角度/最新热点来源，以及为什么保留这 5 条。");
             int maxSec = Math.max(0, JsonUtil.optInt(settings, "maxDurationMinutes", 20)) * 60;
             List<String> modes = new ArrayList<>();
             JSONArray built = new JSONArray();
             Set<String> used = new HashSet<>();
+            Map<String, Integer> creatorCount = new HashMap<>();
+            Map<String, Integer> topicCount = new HashMap<>();
+            int highFatigueInBatch = 0;
+            boolean hotPoolAvailable = false;
+            for (JSONObject c : candidates.values()) {
+                if (c != null && c.optBoolean("isHot", false)) { hotPoolAvailable = true; break; }
+            }
+            int fresh30 = 0;
+            int fresh7 = 0;
+            int hotInBatch = 0;
+            long nowSec = System.currentTimeMillis() / 1000L;
             for (int i = 0; i < items.length(); i++) {
                 JSONObject it = items.optJSONObject(i);
                 if (it == null) return ValidationResult.error("第 " + (i + 1) + " 条不是对象。");
@@ -375,8 +441,42 @@ class LoopAgent {
                 if (maxSec > 0 && dur > maxSec)
                     return ValidationResult.error("《" + info.optString("title", "") + "》时长 " + JsonUtil.formatDuration(dur) + " 超过用户上限 " + (maxSec / 60) + " 分钟。");
                 String mode = it.optString("mode", "").trim().toLowerCase(Locale.ROOT);
-                if (!("exploit".equals(mode) || "adjacent".equals(mode) || "wildcard".equals(mode) || "probe".equals(mode)))
+                if (!("exploit".equals(mode) || "adjacent".equals(mode) || "explore".equals(mode) || "probe".equals(mode)))
                     return ValidationResult.error("第 " + (i + 1) + " 条 mode 非法：" + mode);
+                String topicRaw = it.optString("topic", "").trim();
+                if (topicRaw.isEmpty() || Prompts.normalizeTopic(topicRaw).isEmpty())
+                    return ValidationResult.error("第 " + (i + 1) + " 条缺少 topic：请给一个 2–8 字的具体主题键（如 AI短片、机械拆解），并优先复用近期已有标签。");
+                if (topicRaw.length() > 16)
+                    return ValidationResult.error("第 " + (i + 1) + " 条 topic 太长：请用 2–8 字的具体短标签。");
+                String topicKey = Prompts.normalizeTopic(topicRaw);
+                int tcc = topicCount.containsKey(topicKey) ? topicCount.get(topicKey) : 0;
+                tcc++;
+                if (tcc > 2) return ValidationResult.error("同一批同一 topic「" + topicRaw + "」最多 2 条，请换一个不同主题的候选。");
+                topicCount.put(topicKey, tcc);
+                double fatigue = Prompts.topicFatigue(state, roundNumber, topicRaw);
+                if (fatigue >= 1.8) {
+                    if ("exploit".equals(mode))
+                        return ValidationResult.error("主题「" + topicRaw + "」近期疲劳过高（系统统计），不能再用 exploit 当延续；请换新主题，或作为 adjacent/wildcard/fun 且必须有真正新角度。");
+                    if (highFatigueInBatch >= 1)
+                        return ValidationResult.error("本轮高疲劳主题最多 1 条；请换掉其余高疲劳候选。");
+                    highFatigueInBatch++;
+                }
+                String domainRaw = it.optString("domain", "").trim();
+                String formatRaw = it.optString("format", "").trim();
+                if (domainRaw.isEmpty() || formatRaw.isEmpty())
+                    return ValidationResult.error("第 " + (i + 1) + " 条缺少 domain 或 format。请分别给一个短标签：domain=知识科普/科技数码/历史人文/游戏/影视娱乐/生活/创意手作/户外旅行/其他；format=规则沙盒/数据算账/实物拆解/知识讲解/故事解说/实拍体验/清单盘点/手艺展示/实况反应/教程步骤/其他。");
+                String domain = TasteLedger.canonicalDomain(domainRaw);
+                String format = TasteLedger.canonicalFormat(formatRaw);
+                if (isBlockedTitle(info.optString("title", "")))
+                    return ValidationResult.error("标题含明显侮辱、歧视、色情或血腥猎奇表达，不适合推荐；请换一条有质量底线的候选，尤其不要为了追热点牺牲质量。");
+                String creator = info.optString("creator", "").trim();
+                if (!creator.isEmpty()) {
+                    int cc = creatorCount.containsKey(creator) ? creatorCount.get(creator) : 0;
+                    cc++;
+                    if (cc > 2)
+                        return ValidationResult.error("同一位 UP 主「" + creator + "」最多 2 条，请换一个不同 UP 主的候选，让整批更丰富。");
+                    creatorCount.put(creator, cc);
+                }
                 String why = it.optString("why", "").trim();
                 if (why.isEmpty()) return ValidationResult.error("第 " + (i + 1) + " 条缺少 why。");
                 double p = it.optDouble("predicted_like", 0.5);
@@ -392,6 +492,20 @@ class LoopAgent {
                 row.put("creator", info.optString("creator", ""));
                 row.put("coverUrl", info.optString("coverUrl", ""));
                 row.put("durationSec", dur);
+                long pubdate = info.optLong("pubdate", 0);
+                row.put("pubdate", pubdate);
+                boolean hot = info.optBoolean("isHot", false);
+                row.put("isHot", hot);
+                row.put("source", info.optString("source", ""));
+                row.put("topic", topicRaw);
+                row.put("domain", domain);
+                row.put("format", format);
+                if (pubdate > 0) {
+                    long ageSec = nowSec - pubdate;
+                    if (ageSec <= 30L * 86400L) fresh30++;
+                    if (ageSec <= 7L * 86400L) fresh7++;
+                }
+                if (hot) hotInBatch++;
                 row.put("mode", mode);
                 row.put("why", why);
                 row.put("probe", it.optString("probe", "").trim());
@@ -407,10 +521,13 @@ class LoopAgent {
             Collections.sort(got);
             if (!want.equals(got)) return ValidationResult.error("模式名额不匹配。要求 " + Prompts.modeSummary(requiredModes) +
                     "，实际是 " + Prompts.modeSummary(modes) + "。");
+            if (fresh30 < 2) return ValidationResult.error("新鲜度不足：5 条里至少 2 条要在最近 30 天内发布，至少 1 条要在最近 7 天内发布。请用 bili_search(latest=true) 或 bili_hot 找新内容，再对入围者调用 bili_video_detail 看 pubdate/age_days。");
+            if (fresh7 < 1) return ValidationResult.error("缺少最近 7 天内发布的新视频：5 条里至少 1 条 age_days≤7。请用 bili_search(latest=true) 或 bili_hot 补充。");
+            if (hotPoolAvailable && hotInBatch < 1) return ValidationResult.error("热点覆盖不足：本轮已经查过 bili_hot，5 条里至少 1 条要来自实时热门榜（is_hot=true）。请把一条换成热门榜里核验过、时长与偏好合适的候选。");
             JSONObject round = new JSONObject();
             round.put("number", 0); // caller fills number? no, set below from argument via generateRound later
-            round.put("goal", args.optString("goal", "").trim());
-            round.put("searchSummary", args.optString("search_summary", "").trim());
+            round.put("goal", goalText);
+            round.put("searchSummary", searchSummary);
             round.put("status", "pending");
             round.put("createdAt", System.currentTimeMillis());
             round.put("submittedAt", 0);
@@ -427,7 +544,56 @@ class LoopAgent {
         }
     }
 
+    /** Independent, shadow-only quality review: find the least worthwhile item after a draft passes validation. */
+    private JSONObject critiqueDraft(JSONObject round, Map<String, JSONObject> details, JSONObject settings, List<String> trace) {
+        JSONObject out = new JSONObject();
+        try {
+            out.put("mode", "shadow");
+            out.put("at", System.currentTimeMillis());
+            JSONArray messages = new JSONArray();
+            messages.put(message("system", Prompts.criticSystem()));
+            messages.put(message("user", Prompts.criticUser(round, details)));
+            JSONObject reply = OpenAiClient.chat(settings, messages, null, 0.15);
+            String content = reply.isNull("content") ? "" : reply.optString("content", "");
+            trace.add("critic reply=" + JsonUtil.truncate(content.replace('\n', ' '), 200));
+            int first = content.indexOf('{');
+            int last = content.lastIndexOf('}');
+            if (first < 0 || last <= first) throw new IOException("critic 没有返回 JSON 对象");
+            JSONObject got = new JSONObject(content.substring(first, last + 1));
+            String weak = got.optString("weakest_bvid", "none").trim();
+            JSONArray items = round.optJSONArray("items");
+            String knownBvid = null;
+            if (items != null) for (int i = 0; i < items.length(); i++) {
+                JSONObject it = items.optJSONObject(i);
+                if (it != null && weak.equalsIgnoreCase(it.optString("bvid", ""))) knownBvid = it.optString("bvid", "");
+            }
+            out.put("weakestBvid", knownBvid != null ? knownBvid : JSONObject.NULL);
+            out.put("category", JsonUtil.truncate(got.optString("category", "none").trim(), 30));
+            out.put("reason", JsonUtil.truncate(got.optString("reason", "").trim(), 240));
+            trace.add("critic shadow weakest=" + (knownBvid == null ? "none" : knownBvid) + " category=" + out.optString("category", ""));
+        } catch (Exception e) {
+            trace.add("critic failed: " + e.getMessage());
+            try { out.put("error", e.getMessage() == null ? e.toString() : e.getMessage()); } catch (Exception ignored) {}
+        }
+        return out;
+    }
+
     private static String detailsTitle(JSONObject d) { return d == null ? "" : d.optString("title", ""); }
+
+    private static final String[] BLOCKED_TITLE_TERMS = {
+            "nigger", "nigga", "faggot", "chink", "kike", "黑鬼", "支那",
+            "台独", "港独", "疆独", "藏独", "性交", "做爱", "裸照", "约炮", "嫖娼",
+            "轮奸", "强奸", "幼女", "恋童", "乱伦", "人兽", "碎尸", "虐杀", "自杀"
+    };
+
+    static boolean isBlockedTitle(String title) {
+        if (title == null) return false;
+        String lower = title.toLowerCase(Locale.ROOT);
+        for (String term : BLOCKED_TITLE_TERMS) {
+            if (lower.contains(term)) return true;
+        }
+        return false;
+    }
 
     JSONObject reflect(JSONObject state, JSONObject settings, JSONObject round, List<String> trace) throws Exception {
         JSONArray messages = new JSONArray();
@@ -445,11 +611,12 @@ class LoopAgent {
         JSONObject old = state.optJSONObject("memory");
         if (old == null) old = new JSONObject();
         JSONObject memory = new JSONObject();
-        JSONArray oldTraits = old.optJSONArray("traits");
-        JSONArray gotTraits = got.optJSONArray("traits");
-        memory.put("traits", normalizeTraits(gotTraits != null ? gotTraits : oldTraits));
-        memory.put("openQuestions", normalizeStrings(got.has("openQuestions") ? got.optJSONArray("openQuestions") : old.optJSONArray("openQuestions")));
-        memory.put("searchTips", normalizeStrings(got.has("searchTips") ? got.optJSONArray("searchTips") : old.optJSONArray("searchTips")));
+        // v2: LLM only proposes narrative/questions/queries. traits are a
+        // code-maintained view of TasteLedger (synced again in markRoundSubmittedLocked).
+        memory.put("traits", old.optJSONArray("traits") == null ? new JSONArray() : old.optJSONArray("traits"));
+        memory.put("openQuestions", normalizeStrings(got.has("openQuestions") ? got.optJSONArray("openQuestions") : old.optJSONArray("openQuestions"), 3));
+        memory.put("searchTips", normalizeStrings(got.has("searchTips") ? got.optJSONArray("searchTips") : old.optJSONArray("searchTips"), 5));
+        memory.put("nextQueries", normalizeStrings(got.has("nextQueries") ? got.optJSONArray("nextQueries") : old.optJSONArray("nextQueries"), 4));
         memory.put("recentContext", got.optString("recentContext", old.optString("recentContext", "")));
         memory.put("lastLearned", got.optString("learned", ""));
         memory.put("lastUncertain", got.optString("uncertain", ""));
@@ -457,10 +624,10 @@ class LoopAgent {
         return memory;
     }
 
-    private static JSONArray normalizeTraits(JSONArray src) throws Exception {
+    private static JSONArray normalizeTraits(JSONArray src, int max) throws Exception {
         JSONArray out = new JSONArray();
         if (src == null) return out;
-        for (int i = 0; i < src.length(); i++) {
+        for (int i = 0; i < src.length() && out.length() < max; i++) {
             JSONObject t = src.optJSONObject(i);
             if (t == null) continue;
             String statement = t.optString("statement", "").trim();
@@ -479,10 +646,10 @@ class LoopAgent {
         return out;
     }
 
-    private static JSONArray normalizeStrings(JSONArray src) {
+    private static JSONArray normalizeStrings(JSONArray src, int max) {
         JSONArray out = new JSONArray();
         if (src == null) return out;
-        for (int i = 0; i < src.length(); i++) {
+        for (int i = 0; i < src.length() && out.length() < max; i++) {
             String s = src.optString(i, "").trim();
             if (!s.isEmpty()) out.put(s);
         }
@@ -514,15 +681,37 @@ class LoopAgent {
         int dur = JsonUtil.optInt(c, "durationSec", 0);
         o.put("duration_sec", dur);
         o.put("duration", JsonUtil.formatDuration(dur));
+        long pubdate = c.optLong("pubdate", 0);
+        o.put("pubdate", pubdate);
+        o.put("published", publishedDate(pubdate));
+        o.put("age_days", ageDays(pubdate));
+        o.put("is_hot", c.optBoolean("isHot", false));
+        o.put("source", c.optString("source", ""));
+        long views = c.optLong("viewCount", 0);
+        if (views > 0) o.put("views", views);
         return o;
+    }
+
+    private static String publishedDate(long epochSec) {
+        if (epochSec <= 0) return "";
+        return new SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(new Date(epochSec * 1000L));
+    }
+
+    private static long ageDays(long epochSec) {
+        if (epochSec <= 0) return -1;
+        return Math.max(0, (System.currentTimeMillis() / 1000L - epochSec) / 86400L);
     }
 
     private static int clamp(int v, int min, int max) { return Math.max(min, Math.min(max, v)); }
 
     private JSONArray toolDefinitions() throws Exception {
         JSONArray tools = new JSONArray();
-        tools.put(tool("bili_search", "搜索 B 站真实视频候选。返回本轮可直接核验的 BVID、标题、UP 主、时长。",
+        tools.put(tool("bili_search", "搜索 B 站真实视频候选。返回 BVID、标题、UP 主、时长、发布时间(pubdate/published/age_days)。latest=true 按最新发布排序；默认综合相关度可能偏老。",
                 new JSONObject("{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"B站搜索关键词\"},\"page\":{\"type\":\"integer\",\"description\":\"页码 1-5，默认1\"},\"latest\":{\"type\":\"boolean\",\"description\":\"是否按最新发布排序\"}},\"required\":[\"query\"]}")));
+        tools.put(tool("bili_hot", "读取 B 站实时热门榜候选（当前热门，非历史经典）。返回 BVID、标题、UP、时长、发布时间，并标记 is_hot=true；结果加入本轮候选，之后仍需 bili_video_detail 核验。最终 5 条至少要含 1 条来自这里（若热门榜可用）。",
+                new JSONObject("{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"description\":\"5-30，默认20\"}}}")));
+        tools.put(tool("bili_hot_keywords", "读取 B 站实时热搜词（是当下热点主题，不是视频）。可用这些词配合 bili_search(latest=true) 找热点相关的新视频。",
+                new JSONObject("{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"description\":\"3-20，默认10\"}}}")));
         tools.put(tool("bili_related", "读取某个 B 站视频的相关推荐，结果会加入本轮候选，仍需 bili_video_detail 核验。",
                 new JSONObject("{\"type\":\"object\",\"properties\":{\"bvid\":{\"type\":\"string\"}},\"required\":[\"bvid\"]}")));
         tools.put(tool("bili_video_detail", "读取一个本轮候选的 B 站详情（标题、UP、时长、简介、aid/cid 等）。最终每条都必须调用过它。",
@@ -537,8 +726,8 @@ class LoopAgent {
                 new JSONObject("{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}")));
         tools.put(tool("bili_account_context", "读取已登录 B 站账号的只读上下文：kind=favorites 收藏夹 / history 观看历史。用来理解口味和最近状态；不要把这些条目本身再次推荐。",
                 new JSONObject("{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\",\"enum\":[\"favorites\",\"history\"]}},\"required\":[\"kind\"]}")));
-        tools.put(tool("submit_batch", "提交最终恰好 5 条候选。所有条目必须来自本轮 search/related 返回并已调用 bili_video_detail 核验；模式名额必须完全匹配。",
-                new JSONObject("{\"type\":\"object\",\"properties\":{\"goal\":{\"type\":\"string\"},\"search_summary\":{\"type\":\"string\"},\"items\":{\"type\":\"array\",\"minItems\":5,\"maxItems\":5,\"items\":{\"type\":\"object\",\"properties\":{\"bvid\":{\"type\":\"string\"},\"mode\":{\"type\":\"string\",\"enum\":[\"exploit\",\"adjacent\",\"wildcard\",\"probe\"]},\"why\":{\"type\":\"string\"},\"probe\":{\"type\":\"string\"},\"predicted_like\":{\"type\":\"number\"}},\"required\":[\"bvid\",\"mode\",\"why\"]}}}},\"required\":[\"goal\",\"search_summary\",\"items\"]}")));
+        tools.put(tool("submit_batch", "提交最终恰好 5 条候选。所有条目必须来自本轮 search/related/hot 返回并已调用 bili_video_detail 核验；模式名额必须完全匹配；至少 2 条在最近 30 天内发布、至少 1 条在最近 7 天内发布、且若热门榜可用至少 1 条来自 bili_hot。每条必须带 topic（2–8 字具体主题键，优先复用近期标签）；同批同 topic 最多 2 条，近期疲劳高（≥1.8）的 topic 整批最多 1 条且不能用于 exploit。search_summary 至少 12 字，说明试过哪些搜索角度、最新/热点来源和为何保留这 5 条。",
+                new JSONObject("{\"type\":\"object\",\"properties\":{\"goal\":{\"type\":\"string\"},\"search_summary\":{\"type\":\"string\"},\"items\":{\"type\":\"array\",\"minItems\":5,\"maxItems\":5,\"items\":{\"type\":\"object\",\"properties\":{\"bvid\":{\"type\":\"string\"},\"mode\":{\"type\":\"string\",\"enum\":[\"exploit\",\"adjacent\",\"explore\",\"probe\"]},\"topic\":{\"type\":\"string\",\"description\":\"2–8字具体主题键，优先复用近期标签\"},\"domain\":{\"type\":\"string\",\"description\":\"大领域规范值：知识科普/科技数码/历史人文/游戏/影视娱乐/生活/创意手作/户外旅行/其他\"},\"format\":{\"type\":\"string\",\"description\":\"内容形式规范值：规则沙盒/数据算账/实物拆解/知识讲解/故事解说/实拍体验/清单盘点/手艺展示/实况反应/教程步骤/其他\"},\"why\":{\"type\":\"string\"},\"probe\":{\"type\":\"string\"},\"predicted_like\":{\"type\":\"number\"}},\"required\":[\"bvid\",\"mode\",\"topic\",\"domain\",\"format\",\"why\"]}}}},\"required\":[\"goal\",\"search_summary\",\"items\"]}")));
         return tools;
     }
 

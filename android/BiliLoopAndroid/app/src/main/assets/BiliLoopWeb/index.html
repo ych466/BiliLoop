@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1,user-scalable=no">
-  <meta name="theme-color" content="#09090d">
+<meta name="theme-color" content="#FFF8FA">
   <title>BiliLoop</title>
-  <link rel="icon" href="/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/style.css?v=11">
+<link rel="icon" href="/brand-icon.png" type="image/png">
+  <link rel="stylesheet" href="/style.css?v=19">
 </head>
 <body>
   <div id="app">
@@ -15,17 +15,24 @@
 
     <div id="gate" class="overlay gate">
       <div class="gate-inner">
+        <div class="gate-cute" aria-hidden="true">
+          <img class="gate-cute-avatar" src="/elaina-avatar.png" alt="" width="64" height="64">
+          <span class="gate-cute-bubble">今天想看点什么？</span>
+        </div>
+        <div class="gate-kicker">为你的口味，找到下一段好看</div>
         <div class="brand-big"><span class="brand-dot"></span>BiliLoop</div>
         <h1 id="gateTitle">一条一条刷。</h1>
         <p id="gateText">自动播放。只选喜欢 / 不喜欢。<br>不用点开视频，也不用写理由。</p>
         <button id="startBtn" class="primaryBtn" type="button">开始刷</button>
-        <p id="gateHint" class="tiny">首次点击是让手机浏览器允许自动播放。</p>
+        <p id="gateHint" class="tiny">点击开始后自动播放，可随时暂停或跳过。</p>
         <button id="gateSettingsBtn" class="ghostBtn gate-settings" type="button">设置 API</button>
+        <div class="gate-credit">本地运行 · 推荐与记忆只保存在这台手机</div>
       </div>
     </div>
 
     <div id="loading" class="overlay loading hidden" role="status" aria-live="polite">
       <div class="loading-inner">
+        <img class="loading-cute" src="/elaina-anime-chibi.png" alt="" width="92" height="92">
         <div id="loadingSpinner" class="spinner"></div>
         <h2 id="loadingTitle">正在找下一波…</h2>
         <p id="loadingText">Agent 正在真实搜索 B 站并核验候选，通常要几十秒到几分钟。</p>
@@ -35,6 +42,7 @@
     </div>
 
     <div id="toast" class="toast" aria-live="assertive"></div>
+    <div id="playbackHint" class="playback-hint" aria-live="polite"></div>
 
     <div id="meSheet" class="sheet hidden" role="dialog" aria-modal="true" aria-label="我的">
       <div class="sheet-inner">
@@ -68,9 +76,9 @@
               <div class="field-col">
                 <label class="field-label" for="setMode">探索档位</label>
                 <select id="setMode" class="field">
-                  <option value="balanced">平衡（3 延续 + 1 边界 + 1 惊喜）</option>
-                  <option value="conservative">保守（4 延续 + 1 边界）</option>
-                  <option value="curious">好奇（2 延续 + 2 边界 + 1 惊喜）</option>
+                  <option value="balanced">平衡（2 延续 + 1 边界 + 1 惊喜 + 1 有趣）</option>
+                  <option value="conservative">保守（3 延续 + 1 边界 + 1 有趣）</option>
+                  <option value="curious">好奇（1 延续 + 1 边界 + 1 惊喜 + 2 有趣）</option>
                 </select>
               </div>
             </div>
@@ -127,6 +135,8 @@
           <div class="play-hint"><span class="tiny-spinner"></span>视频加载中</div>
           <iframe class="video-frame" allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
                   allowfullscreen scrolling="no" referrerpolicy="no-referrer"></iframe>
+          <div class="video-progress" aria-hidden="true"><div class="video-progress-fill"></div></div>
+          <div class="video-time" aria-hidden="true">0:00 / 0:00</div>
         </div>
       </div>
       <div class="meta">
@@ -145,6 +155,6 @@
     </section>
   </template>
 
-  <script src="/app.js?v=11" defer></script>
+  <script src="/app.js?v=13" defer></script>
 </body>
 </html>

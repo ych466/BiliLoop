@@ -54,6 +54,14 @@
   let suppressScrollUntil = 0;
   let feedbackChain = Promise.resolve();
   let toastTimer = 0;
+  let playbackHintTimer = 0;
+  let nativeIsPlaying = false;
+  let userPaused = false;
+  let activeProgressFill = null;
+  let activeDurationSec = 0;
+  let activeTimeLabel = null;
+  let lastTimeSecond = -1;
+  let watchByBvid = Object.create(null);
   let sheetOpen = false;
   let activeSheetTab = 'memory';
   let qrPollTimer = 0;
@@ -98,9 +106,54 @@
     toastTimer = setTimeout(() => toastEl.classList.remove('show'), 3200);
   }
 
+  function recordWatched(bvid, ms) {
+    if (!bvid || !isFinite(ms) || ms < 0) return;
+    const rec = watchByBvid[bvid] || (watchByBvid[bvid] = { maxMs: 0 });
+    if (ms > rec.maxMs) rec.maxMs = ms;
+  }
+
+  function watchedSecFor(item) {
+    if (!isNative || !item) return null;
+    const rec = watchByBvid[item.bvid];
+    if (!rec) return null;
+    return Math.max(0, Math.round(rec.maxMs / 1000));
+  }
+
+  function showPlaybackHint(text) {
+    const el = document.getElementById('playbackHint');
+    if (!el) return;
+    el.textContent = text;
+    el.classList.add('show');
+    clearTimeout(playbackHintTimer);
+    playbackHintTimer = setTimeout(() => el.classList.remove('show'), 900);
+  }
+
+  function togglePlayback() {
+    if (!isNative || !started) return;
+    if (!document.documentElement.classList.contains('video-ready')) return;
+    try {
+      if (nativeIsPlaying) {
+        userPaused = true;
+        window.BiliApp.pauseVideo();
+        showPlaybackHint('已暂停 · 点画面继续');
+      } else {
+        userPaused = false;
+        window.BiliApp.resumeVideo();
+        showPlaybackHint('继续播放');
+      }
+    } catch (_) {}
+  }
+
   function updateUndoButtons(s) {
     const show = !!(s && s.canUndo && s.round && !s.round.isComplete);
     document.querySelectorAll('.undo-btn').forEach((b) => b.classList.toggle('hidden', !show));
+  }
+
+  function formatClock(sec) {
+    sec = Math.max(0, Math.floor(Number(sec) || 0));
+    const m = Math.floor(sec / 60);
+    const ss = sec % 60;
+    return m + ':' + (ss < 10 ? '0' : '') + ss;
   }
 
   function showFatalGate(text) {
@@ -118,7 +171,7 @@
     gate.classList.remove('hidden');
     gateTitle.textContent = '一条一条刷。';
     gateText.innerHTML = '自动播放。只选喜欢 / 不喜欢。<br>不用点开视频，也不用写理由。';
-    gateHint.textContent = '首次点击是让手机浏览器允许自动播放。';
+    gateHint.textContent = '点击开始后自动播放，可随时暂停或跳过。';
     startBtn.classList.remove('hidden');
     startBtn.textContent = '开始刷';
     gateSettingsBtn.classList.remove('hidden');
@@ -292,8 +345,23 @@
     });
   }
 
+  function formatPublished(epochSec) {
+    const sec = Number(epochSec) || 0;
+    if (!sec) return '';
+    const days = Math.floor(Date.now() / 1000 - sec) / 86400;
+    if (days < 1) return '今天';
+    if (days < 2) return '昨天';
+    if (days < 7) return Math.floor(days) + '天前';
+    const d = new Date(sec * 1000);
+    const now = new Date();
+    return d.getFullYear() === now.getFullYear()
+      ? (d.getMonth() + 1) + '/' + d.getDate()
+      : d.getFullYear() + '/' + (d.getMonth() + 1) + '/' + d.getDate();
+  }
+
   function formatByline(item) {
-    return [item.creator, item.duration].filter(Boolean).join(' · ');
+    return [item.creator, item.duration, formatPublished(item.pubdate), item.isHot ? '热门' : '']
+      .filter(Boolean).join(' · ');
   }
 
   function playerUrl(item) {
@@ -347,6 +415,7 @@
           slide.querySelector('.video-shell').classList.add('has-video');
         }
       });
+      slide.querySelector('.stage').addEventListener('click', togglePlayback);
       slide.querySelectorAll('.voteBtn').forEach((btn) => {
         btn.addEventListener('click', () => onVote(index, Number(btn.dataset.vote)));
       });
@@ -404,6 +473,7 @@
   function startFeed() {
     if (started || !items.length) return;
     started = true;
+    userPaused = false;
     gate.classList.add('hidden');
     activeIndex = bootIndex;
     requestAnimationFrame(() => {
@@ -428,11 +498,25 @@
       }
     }
     activeIndex = index;
-    if (index < 0 || index >= items.length) { clearDanmaku(); return; }
+    if (index < 0 || index >= items.length) {
+      activeProgressFill = null;
+      activeDurationSec = 0;
+      activeTimeLabel = null;
+      lastTimeSecond = -1;
+      clearDanmaku();
+      return;
+    }
     const slide = slideAt(index);
     if (!slide) return;
     slide.classList.add('playing');
     const item = items[index];
+    userPaused = false;
+    activeProgressFill = slide.querySelector('.video-progress-fill');
+    activeDurationSec = Math.max(0, Number(item.durationSec) || 0);
+    activeTimeLabel = slide.querySelector('.video-time');
+    lastTimeSecond = -1;
+    if (activeTimeLabel) activeTimeLabel.textContent = '0:00 / ' + formatClock(activeDurationSec);
+    if (activeProgressFill) activeProgressFill.style.transform = 'scaleX(0)';
     if (isNative) {
       loadDanmaku(item);
       if (nativePlayingBvid !== item.bvid) {
@@ -471,13 +555,16 @@
     const oldRoundNumber = roundNumber;
     setSlideSending(slide, true);
     try {
+      const payload = {
+        bvid: items[index].bvid,
+        verdict: vote,
+        source: vote === 1 ? 'button_like' : 'button_dislike',
+      };
+      const watchedSec = watchedSecFor(items[index]);
+      if (watchedSec !== null) payload.watchedSec = watchedSec;
       const s = await api('/api/feedback', {
         method: 'POST',
-        body: JSON.stringify({
-          bvid: items[index].bvid,
-          verdict: vote,
-          source: vote === 1 ? 'button_like' : 'button_dislike',
-        }),
+        body: JSON.stringify(payload),
       });
       if (s.round && s.round.number === oldRoundNumber) syncRound(s.round);
       setSlideSending(slide, false);
@@ -545,9 +632,12 @@
         if (k >= items.length) break;
         const item = items[k];
         if (item.verdict !== null && item.verdict !== undefined) continue;
+        const payload = { bvid: item.bvid, verdict: 0, source: 'swipe' };
+        const watchedSec = watchedSecFor(item);
+        if (watchedSec !== null) payload.watchedSec = watchedSec;
         const s = await api('/api/feedback', {
           method: 'POST',
-          body: JSON.stringify({ bvid: item.bvid, verdict: 0, source: 'swipe' }),
+          body: JSON.stringify(payload),
         });
         if (s.round && s.round.number === activeRoundNumber) syncRound(s.round);
         setSlideRating(k, 0);
@@ -614,7 +704,7 @@
     sheetOpen = false;
     meSheet.classList.add('hidden');
     stopQrPolling();
-    if (isNative && started) {
+    if (isNative && started && !userPaused) {
       try { window.BiliApp.resumeVideo(); } catch (_) {}
     }
   }
@@ -778,8 +868,54 @@
       head.appendChild(el('div', 'history-date', formatWhen(r.submittedAt)));
       card.appendChild(head);
       if (r.goal) card.appendChild(el('div', 'history-goal', r.goal));
+      const items = Array.isArray(r.items) ? r.items : [];
+      const knownPred = items.filter((it) => typeof it.predictedLike === 'number' && (it.verdict === 0 || it.verdict === 1));
+      const predictedHit = knownPred.filter((it) => (it.predictedLike >= 0.5) === (it.verdict === 1)).length;
+      const explored = items.filter((it) => it.mode && it.mode !== 'exploit');
+      const exploreHit = explored.filter((it) => it.verdict === 1).length;
+      if (knownPred.length || explored.length) {
+        const exp = el('details', 'history-experiment');
+        const summary = el('summary', 'history-experiment-summary');
+        summary.appendChild(el('span', 'experiment-label', '本轮实验'));
+        if (knownPred.length) summary.appendChild(el('span', 'experiment-stat', '方向猜对 ' + predictedHit + '/' + knownPred.length));
+        if (explored.length) summary.appendChild(el('span', 'experiment-stat', '探索命中 ' + exploreHit + '/' + explored.length));
+        exp.appendChild(summary);
+        if (knownPred.length || items.some((it) => it.probe)) {
+          const report = el('div', 'experiment-body');
+          items.forEach((it) => {
+            const hasGuess = typeof it.predictedLike === 'number';
+            const hasVote = it.verdict === 0 || it.verdict === 1;
+            const hit = hasGuess && hasVote ? (it.predictedLike >= 0.5) === (it.verdict === 1) : null;
+            const line = el('div', 'experiment-row');
+            const top = el('div', 'experiment-row-top');
+const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wildcard: '惊喜', fun: '有趣', probe: '探测' };
+            top.appendChild(el('span', 'experiment-mode ' + (it.mode || ''), modeNames[it.mode] || it.mode || '未标记'));
+            if (it.topic) top.appendChild(el('span', 'experiment-topic', it.topic));
+            if (hasGuess) top.appendChild(el('span', 'experiment-guess', '猜 ' + Math.round(it.predictedLike * 100) + '%'));
+            if (hit !== null) top.appendChild(el('span', 'experiment-hit ' + (hit ? 'hit' : 'miss'), hit ? '猜中' : '看走眼'));
+            if (typeof it.watchRatio === 'number') top.appendChild(el('span', 'experiment-watch', '看 ' + Math.round(it.watchRatio * 100) + '%'));
+            line.appendChild(top);
+            line.appendChild(el('div', 'experiment-title', it.title || ''));
+            if (it.probe) line.appendChild(el('div', 'experiment-probe', '想验证：' + it.probe));
+            report.appendChild(line);
+          });
+          if (r.critic && !r.critic.error) {
+            const note = el('div', 'experiment-critic');
+            if (r.critic.weakestBvid) {
+              const weak = items.find((it) => it.bvid === r.critic.weakestBvid);
+              note.textContent = '影子评审 · 最弱：' + (weak ? '《' + weak.title + '》 ' : '') +
+                (r.critic.category ? '[' + r.critic.category + '] ' : '') + (r.critic.reason || '');
+            } else {
+              note.textContent = '影子评审：这轮没有明显凑数项';
+            }
+            report.appendChild(note);
+          }
+          exp.appendChild(report);
+        }
+        card.appendChild(exp);
+      }
       const list = el('div', 'history-items');
-      (Array.isArray(r.items) ? r.items : []).forEach((it) => {
+      items.forEach((it) => {
         const row = el('div', 'history-item');
         const like = it.verdict === 1;
         row.appendChild(el('span', 'history-vote ' + (like ? 'like' : 'dislike'), like ? '♥' : '✕'));
@@ -1057,6 +1193,8 @@
 
   function onNativeProgress(ms) {
     if (!isFinite(ms)) return;
+    const watchedBvid = nativePlayingBvid || (activeIndex >= 0 && items[activeIndex] ? items[activeIndex].bvid : '');
+    if (watchedBvid) recordWatched(watchedBvid, ms);
     const shown = danmakuTimeNow();
     if (ms + 1500 < shown) {
       clearDanmakuNodes();
@@ -1073,6 +1211,17 @@
   function danmakuFrame() {
     const nowMs = danmakuTimeNow();
     const t = nowMs / 1000;
+    if (activeProgressFill && activeDurationSec > 0) {
+      const fraction = Math.max(0, Math.min(1, t / activeDurationSec));
+      activeProgressFill.style.transform = 'scaleX(' + fraction.toFixed(4) + ')';
+    }
+    if (activeTimeLabel && activeDurationSec > 0) {
+      const sec = Math.min(activeDurationSec, Math.floor(t));
+      if (sec !== lastTimeSecond) {
+        lastTimeSecond = sec;
+        activeTimeLabel.textContent = formatClock(sec) + ' / ' + formatClock(activeDurationSec);
+      }
+    }
     for (let i = danmuNodes.length - 1; i >= 0; i--) {
       const n = danmuNodes[i];
       const progress = (t - n.time) / 8.5;
@@ -1115,6 +1264,7 @@
     } else if (event === 'progress') {
       onNativeProgress(Number(message));
     } else if (event === 'playing') {
+      nativeIsPlaying = message === '1';
       onNativePlaying(message === '1');
     } else if (event === 'fallback') {
       document.documentElement.classList.remove('video-ready');

@@ -1,47 +1,39 @@
 param(
-    [switch]$Clean,
-    [ValidateSet('debug', 'release')]
-    [string]$Variant = 'release',
-    [string]$AndroidSdk = $env:ANDROID_HOME,
-    [string]$GradlePath = ''
+    [switch]$Clean
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
+$toolchain = Join-Path $root '.android'
 $project = Join-Path $root 'android\BiliLoopAndroid'
 
-if (-not $env:JAVA_HOME) { throw '请先设置 JAVA_HOME（需要 JDK 17）。' }
-if (-not $AndroidSdk) { throw '请先设置 ANDROID_HOME，或通过 -AndroidSdk 传入 Android SDK 路径（需要 Platform 34）。' }
-$env:ANDROID_HOME = $AndroidSdk
-$env:ANDROID_SDK_ROOT = $AndroidSdk
+$env:JAVA_HOME = Join-Path $toolchain 'jdk17'
+$env:ANDROID_HOME = Join-Path $toolchain 'sdk'
+$env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
+$env:GRADLE_USER_HOME = Join-Path $toolchain 'gradle-user'
+$env:ANDROID_USER_HOME = Join-Path $toolchain 'user-home'
+$env:TEMP = Join-Path $toolchain 'tmp'
+$env:TMP = $env:TEMP
+$env:LOCALAPPDATA = Join-Path $toolchain 'localappdata'
+$env:APPDATA = Join-Path $toolchain 'appdata'
+$env:JAVA_TOOL_OPTIONS = '-Duser.language=en -Duser.country=US -Dfile.encoding=UTF-8'
+New-Item -ItemType Directory -Force -Path $env:TEMP, $env:LOCALAPPDATA, $env:APPDATA | Out-Null
 
-if (-not $GradlePath) { $GradlePath = Join-Path $project 'gradlew.bat' }
-if (-not (Test-Path -LiteralPath $GradlePath)) { throw "找不到 Gradle：$GradlePath" }
-
-if ($Variant -eq 'release' -and -not (Test-Path -LiteralPath (Join-Path $project 'keystore.properties'))) {
-    Write-Warning '没有 keystore.properties：release 将构建为未签名 APK。请用 Android Studio 或 Gradle 进一步签名，或配置自己的 keystore。'
+$gradle = Join-Path $toolchain 'gradle-8.7\bin\gradle.bat'
+if (-not (Test-Path -LiteralPath $gradle)) {
+    throw "Android toolchain not found at $toolchain. See docs/ANDROID-APK.md."
 }
 
-$task = if ($Variant -eq 'release') { 'assembleRelease' } else { 'assembleDebug' }
-$tasks = @($task, '--no-daemon')
-if ($Clean) { $tasks = @('clean') + $tasks }
+$tasks = @('-p', $project, 'assembleRelease', '--no-daemon')
+if ($Clean) { $tasks = @('-p', $project, 'clean') + $tasks[2..($tasks.Count - 1)] }
+& $gradle @tasks
+if ($LASTEXITCODE -ne 0) { throw "Gradle build failed with exit code $LASTEXITCODE" }
 
-Push-Location $project
-try {
-    & $GradlePath @tasks
-    if ($LASTEXITCODE -ne 0) { throw "Gradle 构建失败（exit $LASTEXITCODE）" }
-} finally {
-    Pop-Location
-}
-
-$outDir = Join-Path $project "app\build\outputs\apk\$Variant"
-$apk = Get-ChildItem -LiteralPath $outDir -Filter '*.apk' -File -ErrorAction SilentlyContinue |
-    Sort-Object LastWriteTime -Descending | Select-Object -First 1
-if (-not $apk) { throw "未找到 APK（$outDir）" }
-
+$apk = Join-Path $project 'app\build\outputs\apk\release\app-release.apk'
+if (-not (Test-Path -LiteralPath $apk)) { throw "APK not found: $apk" }
 $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
-$target = Join-Path $dist 'BiliLoop.apk'
-Copy-Item -LiteralPath $apk.FullName -Destination $target -Force
+$target = Join-Path $dist 'BiliLoop-1.13.0.apk'
+Copy-Item -LiteralPath $apk -Destination $target -Force
 $hash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
 Write-Host "APK: $target"
 Write-Host "SHA256: $hash"

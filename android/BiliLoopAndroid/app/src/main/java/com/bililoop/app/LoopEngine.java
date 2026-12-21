@@ -69,6 +69,7 @@ public class LoopEngine {
         }
         synchronized (lock) {
             recoverPipelineLocked();
+            try { saveLocked(); } catch (Exception ignored) {}
         }
     }
 
@@ -92,6 +93,13 @@ public class LoopEngine {
         if (!state.has("account") || state.optJSONObject("account") == null) {
             state.put("account", new JSONObject().put("loggedIn", false).put("uname", "").put("mid", 0));
         }
+        // v2: migrate old memory traits → code-counted belief ledger (idempotent).
+        // Never let a migration bug flow into load()'s reset-on-exception path.
+        try {
+            TasteLedger.ensure(state);
+        } catch (Exception e) {
+            state.remove("taste");
+        }
     }
 
     private static JSONObject defaultSettings() throws Exception {
@@ -114,6 +122,7 @@ public class LoopEngine {
         m.put("traits", new JSONArray());
         m.put("openQuestions", new JSONArray());
         m.put("searchTips", new JSONArray());
+        m.put("nextQueries", new JSONArray());
         m.put("recentContext", "");
         m.put("lastLearned", "");
         m.put("lastUncertain", "");
@@ -226,6 +235,35 @@ public class LoopEngine {
                 po.put("number", JsonUtil.optInt(pref, "number", 0));
                 po.put("status", pref.optString("status", ""));
                 po.put("error", pref.optString("error", ""));
+                JSONObject pr = pref.optJSONObject("round");
+                if (pr != null) {
+                    JSONArray modes = new JSONArray();
+                    JSONArray titles = new JSONArray();
+                    JSONArray topics = new JSONArray();
+                    JSONArray ages = new JSONArray();
+                    JSONArray hot = new JSONArray();
+                    long nowSec = System.currentTimeMillis() / 1000L;
+                    JSONArray its = pr.optJSONArray("items");
+                    if (its != null) for (int i = 0; i < its.length(); i++) {
+                        JSONObject it = its.optJSONObject(i);
+                        if (it != null) {
+                            modes.put(it.optString("mode", ""));
+                            titles.put(it.optString("title", ""));
+                            topics.put(it.optString("topic", ""));
+                            long pub = it.optLong("pubdate", 0);
+                            ages.put(pub > 0 ? Math.max(0, (nowSec - pub) / 86400L) : -1);
+                            hot.put(it.optBoolean("isHot", false));
+                        }
+                    }
+                    po.put("modes", modes);
+                    po.put("titles", titles);
+                    po.put("topics", topics);
+                    po.put("ages", ages);
+                    po.put("hot", hot);
+                    po.put("goal", pr.optString("goal", ""));
+                    if (pr.has("critic")) po.put("critic", pr.opt("critic"));
+                    po.put("searchSummary", pr.optString("searchSummary", ""));
+                }
                 out.put("prefetch", po);
             }
             if (pending == null) {
@@ -249,9 +287,15 @@ public class LoopEngine {
                     row.put("coverUrl", it.optString("coverUrl", ""));
                     row.put("durationSec", JsonUtil.optInt(it, "durationSec", 0));
                     row.put("duration", JsonUtil.formatDuration(JsonUtil.optInt(it, "durationSec", 0)));
+                    row.put("pubdate", JsonUtil.optLong(it, "pubdate", 0));
+                    row.put("isHot", it.optBoolean("isHot", false));
+                    row.put("source", it.optString("source", ""));
+                    row.put("topic", it.optString("topic", ""));
                     row.put("mode", it.optString("mode", ""));
                     row.put("why", it.optString("why", ""));
                     row.put("probe", it.optString("probe", ""));
+                    row.put("watchRatio", it.has("watchRatio") ? it.opt("watchRatio") : JSONObject.NULL);
+                    row.put("completion", it.optString("completion", ""));
                     row.put("verdict", it.has("verdict") ? it.opt("verdict") : JSONObject.NULL);
                     arr.put(row);
                 }
@@ -283,6 +327,7 @@ public class LoopEngine {
         synchronized (lock) {
             JSONObject s = state.optJSONObject("settings");
             if (s == null) { s = defaultSettings(); state.put("settings", s); }
+            String beforeSig = generationSettingsSig(s);
             JSONObject ds = defaultSettings();
             String base = in.optString("apiBaseUrl", s.optString("apiBaseUrl", ds.optString("apiBaseUrl", ""))).trim();
             if (base.isEmpty()) base = ds.optString("apiBaseUrl", "");
@@ -299,10 +344,37 @@ public class LoopEngine {
             s.put("avoidTopics", in.optString("avoidTopics", s.optString("avoidTopics", "")).trim());
             s.put("maxToolRounds", 20);
             s.put("maxToolCalls", 70);
+            String afterSig = generationSettingsSig(s);
+            boolean promptChanged = !beforeSig.equals(afterSig);
             saveLocked();
             ledger("settings_updated", new JSONObject().put("model", s.optString("model", "")));
+            if (promptChanged) {
+                // A ready/in-flight prefetch was produced under the old prompt or
+                // hard constraints. Drop it and let the worker restart while the
+                // current round is still playable; a running job is invalidated
+                // by the epoch check.
+                pipelineEpoch++;
+                generating = false;
+                error = null;
+                state.remove("prefetch");
+                try {
+                    saveLocked();
+                    ledger("prefetch_invalidated", new JSONObject().put("reason", "settings_changed"));
+                } catch (Exception ignored) {}
+                advancePipelineLocked();
+            }
             return JsonUtil.copy(s);
         }
+    }
+
+    private static String generationSettingsSig(JSONObject s) {
+        return "base=" + s.optString("apiBaseUrl", "")
+                + "|model=" + s.optString("model", "")
+                + "|mode=" + s.optString("explorationMode", "balanced")
+                + "|max=" + JsonUtil.optInt(s, "maxDurationMinutes", 20)
+                + "|web=" + s.optBoolean("enableWebSearch", true)
+                + "|extra=" + s.optString("extraPreferenceNote", "")
+                + "|avoid=" + s.optString("avoidTopics", "");
     }
 
     public String testConnection() throws Exception {
@@ -375,6 +447,8 @@ public class LoopEngine {
                     row.put("goal", r.optString("goal", ""));
                     row.put("learned", r.optString("learned", ""));
                     row.put("uncertain", r.optString("uncertain", ""));
+                    row.put("searchSummary", r.optString("searchSummary", ""));
+                    if (r.has("critic")) row.put("critic", r.opt("critic"));
                     JSONArray its = r.optJSONArray("items");
                     JSONArray items = new JSONArray();
                     if (its != null) for (int j = 0; j < its.length(); j++) {
@@ -387,7 +461,12 @@ public class LoopEngine {
                         x.put("coverUrl", it.optString("coverUrl", ""));
                         x.put("durationSec", JsonUtil.optInt(it, "durationSec", 0));
                         x.put("mode", it.optString("mode", ""));
+                        x.put("topic", it.optString("topic", ""));
                         x.put("why", it.optString("why", ""));
+                        x.put("probe", it.optString("probe", ""));
+                        x.put("predictedLike", it.has("predictedLike") ? it.opt("predictedLike") : JSONObject.NULL);
+                        x.put("watchRatio", it.has("watchRatio") ? it.opt("watchRatio") : JSONObject.NULL);
+                        x.put("completion", it.optString("completion", ""));
                         x.put("verdict", it.has("verdict") ? it.opt("verdict") : JSONObject.NULL);
                         x.put("reaction", it.optString("reaction", ""));
                         items.put(x);
@@ -402,7 +481,7 @@ public class LoopEngine {
         }
     }
 
-    public JSONObject feedback(String bvid, int verdict, String source) throws Exception {
+    public JSONObject feedback(String bvid, int verdict, String source, double watchedSec) throws Exception {
         if (verdict != 0 && verdict != 1) throw new IllegalArgumentException("verdict 只能是 1 或 0");
         synchronized (lock) {
             JSONObject round = pendingLocked();
@@ -414,15 +493,21 @@ public class LoopEngine {
                 if (it != null && bvid.equalsIgnoreCase(it.optString("bvid", ""))) { item = it; break; }
             }
             if (item == null) throw new IllegalArgumentException("这条不属于当前批次");
+            boolean watchChanged = applyWatchSignal(item, watchedSec);
+            if (watchChanged) TasteLedger.applyEvidenceGrade(item);
             boolean like = verdict == 1;
             String reaction = like ? "like" : ("swipe".equals(source) ? "not_interested" : "dislike");
             if (isRated(item)) {
                 int oldVerdict = JsonUtil.optInt(item, "verdict", -1);
-                if (oldVerdict == verdict) return getUiStateLocked();
+                if (oldVerdict == verdict) {
+                    if (watchChanged) saveLocked();
+                    return getUiStateLocked();
+                }
                 if (roundComplete(round)) throw new IllegalStateException("这一轮已完成并提交，不能再改票。");
                 item.put("verdict", verdict);
                 item.put("reaction", reaction);
                 item.put("consumptionState", like ? "partial" : "not_started");
+                TasteLedger.applyEvidenceGrade(item);
                 JSONObject lv = new JSONObject();
                 lv.put("round", JsonUtil.optInt(round, "number", 0));
                 lv.put("bvid", item.optString("bvid", bvid));
@@ -443,6 +528,7 @@ public class LoopEngine {
             item.put("verdict", verdict);
             item.put("reaction", reaction);
             item.put("consumptionState", like ? "partial" : "not_started");
+            TasteLedger.applyEvidenceGrade(item);
             JSONObject lv = new JSONObject();
             lv.put("round", JsonUtil.optInt(round, "number", 0));
             lv.put("bvid", item.optString("bvid", bvid));
@@ -461,6 +547,19 @@ public class LoopEngine {
             if (roundComplete(round)) advancePipelineLocked();
             return getUiStateLocked();
         }
+    }
+
+    private static boolean applyWatchSignal(JSONObject item, double watchedSec) throws Exception {
+        if (!(watchedSec >= 0) || Double.isInfinite(watchedSec)) return false;
+        int duration = JsonUtil.optInt(item, "durationSec", 0);
+        if (duration <= 0) return false;
+        double ratio = Math.max(0, Math.min(1, watchedSec / (double) duration));
+        double previous = item.optDouble("watchRatio", -1);
+        if (previous >= 0 && previous >= ratio) return false;
+        item.put("watchRatio", Math.round(ratio * 10000.0) / 10000.0);
+        item.put("watchedSec", Math.round(watchedSec));
+        item.put("completion", ratio >= 0.85 ? "full" : (ratio >= 0.40 ? "most" : (ratio >= 0.08 ? "skim" : "instant")));
+        return true;
     }
 
     private JSONObject undoableItemLocked(JSONObject round) {
@@ -600,6 +699,17 @@ public class LoopEngine {
     /** Restore an interrupted pipeline: in-memory workers are gone, persisted flags are not. */
     private void recoverPipelineLocked() {
         JSONObject pref = state.optJSONObject("prefetch");
+        // v2: fun/wildcard are no longer mandatory slots. Still regenerate a
+        // ready prefetch only when it lacks freshness/topic or has a blocked title.
+        if (pref != null && "ready".equals(pref.optString("status", ""))
+                && (!prefetchHasFreshness(pref) || prefetchHasBlockedTitle(pref))) {
+            state.remove("prefetch");
+            pref = null;
+            try {
+                saveLocked();
+                ledger("prefetch_invalidated", new JSONObject().put("reason", "prefetch lacks freshness/topic or has blocked title"));
+            } catch (Exception ignored) {}
+        }
         if (pref != null && "generating".equals(pref.optString("status", ""))) {
             try {
                 pref.put("status", "failed");
@@ -607,6 +717,39 @@ public class LoopEngine {
             } catch (Exception ignored) {}
         }
         advancePipelineLocked();
+    }
+
+    private static boolean prefetchHasFun(JSONObject pref) {
+        JSONObject r = pref == null ? null : pref.optJSONObject("round");
+        JSONArray its = r == null ? null : r.optJSONArray("items");
+        if (its == null) return false;
+        for (int i = 0; i < its.length(); i++) {
+            JSONObject it = its.optJSONObject(i);
+            if (it != null && "fun".equals(it.optString("mode", ""))) return true;
+        }
+        return false;
+    }
+
+    private static boolean prefetchHasFreshness(JSONObject pref) {
+        JSONObject r = pref == null ? null : pref.optJSONObject("round");
+        JSONArray its = r == null ? null : r.optJSONArray("items");
+        if (its == null) return false;
+        for (int i = 0; i < its.length(); i++) {
+            JSONObject it = its.optJSONObject(i);
+            if (it != null && it.has("pubdate") && !it.optString("topic", "").trim().isEmpty()) return true;
+        }
+        return false;
+    }
+
+    private static boolean prefetchHasBlockedTitle(JSONObject pref) {
+        JSONObject r = pref == null ? null : pref.optJSONObject("round");
+        JSONArray its = r == null ? null : r.optJSONArray("items");
+        if (its == null) return false;
+        for (int i = 0; i < its.length(); i++) {
+            JSONObject it = its.optJSONObject(i);
+            if (it != null && LoopAgent.isBlockedTitle(it.optString("title", ""))) return true;
+        }
+        return false;
     }
 
     /**
@@ -781,6 +924,9 @@ public class LoopEngine {
         }
         live.put("status", "submitted");
         live.put("submittedAt", System.currentTimeMillis());
+        // v2: code owns evidence/counters. Idempotent; also backfills old rounds.
+        TasteLedger.ensure(state);
+        live.put("outcomeStats", TasteLedger.roundStats(live));
         saveLocked();
         ledger("round_submitted", roundSummary(live));
         JSONObject mu = new JSONObject();

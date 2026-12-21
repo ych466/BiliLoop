@@ -154,7 +154,8 @@ final class LocalHttpServer {
                 String bvid = input.optString("bvid", "");
                 int verdict = input.optInt("verdict", -1);
                 String source = input.optString("source", "button");
-                return engine.feedback(bvid, verdict, source).toString();
+                double watchedSec = input.optDouble("watchedSec", -1);
+                return engine.feedback(bvid, verdict, source, watchedSec).toString();
             }
             case "/api/undo": {
                 if (!"POST".equals(method)) throw new IllegalArgumentException("只支持 POST");
@@ -266,6 +267,8 @@ final class LocalHttpServer {
         if (p.endsWith(".js")) return "text/javascript; charset=utf-8";
         if (p.endsWith(".svg")) return "image/svg+xml";
         if (p.endsWith(".png")) return "image/png";
+        if (p.endsWith(".jpg") || p.endsWith(".jpeg")) return "image/jpeg";
+        if (p.endsWith(".webp")) return "image/webp";
         if (p.endsWith(".json") || p.endsWith(".webmanifest")) return "application/json; charset=utf-8";
         return "application/octet-stream";
     }
