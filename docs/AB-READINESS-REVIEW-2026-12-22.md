@@ -108,4 +108,4 @@ v1.19.5 的 payload 合并只遍历白名单 `APPLY_KEYS`，多余字段被忽�
 - 任意 prompt/agent 框架需要新客户端 adapter 与新 capability，不能用未知字段硬塞。
 - 分析接口不是完整统计方案：预注册、MDE/power、序贯边界、缺失处理、多重比较仍需在正式实验前按文献方法制定。
 - 客户端未自行校验 payloadHash（依赖 HTTPS/TLS）；主机级备份/证书轮换等运维项未在本审计验证。
-- 模拟器验收后、生产0.2.0升级到0.3.0前，线上还不会出现 analysis 端点与 v3 发布校验；部署凭据不在工作区。
+- 已于 2026-12-22 21:08（UTC+8）将控制面升级到 **0.3.0**：线上 `/health` 与本机回环均返回 0.3.0，新 PID 生效；Base summary 部署前后不变（assigned1/exposed1/round1/likes2）。线上 `/analysis` 对单臂 Base 返回 200（正常 warning），非法 v3 payload 被 400 拒绝。部署前已将旧 server.py 与 SQLite 在线备份到 `/opt/bililoop-control`（prod 备份文件，不随仓库分发）；服务 `bililoop-control.service` active。
