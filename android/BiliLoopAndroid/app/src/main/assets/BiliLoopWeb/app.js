@@ -114,6 +114,11 @@
   let immersiveMode = false;
   let modeChooserShown = false;
   let modeChoiceBusy = false;
+  let setupGuideOpen = false;
+  let setupStep = 1;
+  let setupBusy = false;
+  let setupQrKey = '';
+  let setupQrPollTimer = 0;
 
   function api(path, options = {}) {
     const headers = new Headers(options.headers || {});
@@ -662,9 +667,12 @@
       setImmersive(s.immersiveMode === true);
       const cb = document.getElementById('setImmersive');
       if (cb) cb.checked = s.immersiveMode === true;
-      if (s.immersiveChosen !== false) return;
-      const st = await api('/api/experiment/status');
-      if (st && st.agreementAccepted) showModeChooser();
+      if (s.immersiveChosen === false) {
+        const st = await api('/api/experiment/status');
+        if (st && st.agreementAccepted) showModeChooser();
+        return;
+      }
+      await maybeShowSetupGuide(s);
     } catch (_) { /* local settings unavailable: keep standard mode */ }
   }
 
@@ -686,9 +694,176 @@
       showToast(saved.immersiveMode === true
         ? '已选择沉浸模式 · 点♥喜欢并下一条，播完没点=不喜欢'
         : '已选择标准模式 · 之后可在设置里切换');
+      await maybeShowSetupGuide(saved);
     } catch (e) {
       if (status) status.textContent = '保存失败：' + (e.message || '请重试');
     } finally { modeChoiceBusy = false; }
+  }
+
+  function stopSetupQrPolling() {
+    if (setupQrPollTimer) { clearInterval(setupQrPollTimer); setupQrPollTimer = 0; }
+    setupQrKey = '';
+  }
+
+  function fillSetupFields(s) {
+    const map = {setupBase: s.apiBaseUrl || '', setupKey: s.apiKey || '', setupModel: s.model || ''};
+    Object.keys(map).forEach((id) => { const el = document.getElementById(id); if (el) el.value = map[id]; });
+  }
+
+  async function maybeShowSetupGuide(s) {
+    try {
+      if (!s) s = await api('/api/settings');
+      if (s.immersiveChosen !== true) return;
+      if (s.setupGuideDone === true) return;
+      if (s.apiKey && s.apiBaseUrl && s.model) return;
+      const chooser = document.getElementById('modeChooser');
+      if (chooser && !chooser.classList.contains('hidden')) return;
+      showSetupGuide(1, s);
+    } catch (_) {}
+  }
+
+  function showSetupGuide(step, s) {
+    const wizard = document.getElementById('setupWizard');
+    if (!wizard) return;
+    stopSetupQrPolling();
+    setupGuideOpen = true;
+    wizard.classList.remove('hidden');
+    for (const id of ['setupApiStatus', 'setupLoginStatus']) {
+      const st = document.getElementById(id); if (st) { st.textContent = ''; st.className = 'panel-status'; }
+    }
+    const cont = document.getElementById('setupApiContinueBtn'); if (cont) cont.classList.add('hidden');
+    const lb = document.getElementById('setupLoginBox'); if (lb) lb.classList.add('hidden');
+    const lqr = document.getElementById('setupLoginQr'); if (lqr) lqr.removeAttribute('src');
+    const lmsg = document.getElementById('setupLoginMessage'); if (lmsg) lmsg.textContent = '用哔哩哔哩客户端扫码';
+    const lbtn = document.getElementById('setupLoginBtn'); if (lbtn) { lbtn.textContent = '生成登录二维码'; lbtn.disabled = false; }
+    if (s) fillSetupFields(s);
+    else api('/api/settings').then(fillSetupFields).catch(() => {});
+    showSetupStep(step === 2 ? 2 : 1);
+  }
+
+  function showSetupStep(step) {
+    setupStep = step === 2 ? 2 : 1;
+    const apiStep = document.getElementById('setupStepApi');
+    const loginStep = document.getElementById('setupStepLogin');
+    if (!apiStep || !loginStep) return;
+    apiStep.classList.toggle('hidden', setupStep !== 1);
+    loginStep.classList.toggle('hidden', setupStep !== 2);
+    const label = document.getElementById('setupWizardStep'); if (label) label.textContent = setupStep + ' / 2';
+    const fill = document.getElementById('setupProgressFill'); if (fill) fill.style.width = setupStep === 2 ? '100%' : '50%';
+    if (setupStep === 1) stopSetupQrPolling();
+    if (setupStep === 2) prepareSetupLoginStep();
+  }
+
+  async function setupApiSaveAndTest() {
+    if (setupBusy) return;
+    const status = document.getElementById('setupApiStatus');
+    const btn = document.getElementById('setupApiSaveBtn');
+    const cont = document.getElementById('setupApiContinueBtn');
+    const base = (document.getElementById('setupBase').value || '').trim();
+    const key = (document.getElementById('setupKey').value || '').trim();
+    const model = (document.getElementById('setupModel').value || '').trim();
+    if (!base || !key || !model) {
+      status.textContent = '请先完整填写 Base URL、API Key 和模型名。';
+      status.className = 'panel-status err';
+      return;
+    }
+    setupBusy = true; btn.disabled = true;
+    status.textContent = '正在保存 API 配置…'; status.className = 'panel-status';
+    let saved = false;
+    try {
+      await api('/api/settings', { method: 'POST', body: JSON.stringify({ apiBaseUrl: base, apiKey: key, model }) });
+      saved = true;
+      status.textContent = '已保存。正在测试连接…';
+      try {
+        const r = await api('/api/settings/test', { method: 'POST', body: '{}' });
+        status.textContent = '连接成功：' + (r.reply || '模型已响应') + '。马上进入下一步。';
+        status.className = 'panel-status ok';
+        setTimeout(() => { if (setupGuideOpen && setupStep === 1) showSetupStep(2); }, 650);
+      } catch (e) {
+        status.textContent = '已保存，但连接测试失败：' + (e.message || '请检查配置');
+        status.className = 'panel-status err';
+        cont.classList.remove('hidden');
+      }
+    } catch (e) {
+      status.textContent = (saved ? '连接测试失败：' : '保存失败：') + (e.message || '请重试');
+      status.className = 'panel-status err';
+    } finally { setupBusy = false; btn.disabled = false; }
+  }
+
+  async function prepareSetupLoginStep() {
+    const msg = document.getElementById('setupLoginMessage');
+    const btn = document.getElementById('setupLoginBtn');
+    const status = document.getElementById('setupLoginStatus');
+    if (status) status.textContent = '';
+    try {
+      const a = await api('/api/bili/status');
+      if (!setupGuideOpen || setupStep !== 2) return;
+      if (a && a.loggedIn) {
+        msg.textContent = '已登录：' + (a.uname || 'B 站用户');
+        btn.textContent = '已登录 · 完成，开始使用';
+      } else {
+        msg.textContent = '用哔哩哔哩客户端扫码';
+        btn.textContent = '生成登录二维码';
+      }
+    } catch (_) {}
+  }
+
+  async function startSetupLogin() {
+    if (setupBusy) return;
+    const btn = document.getElementById('setupLoginBtn');
+    const box = document.getElementById('setupLoginBox');
+    const img = document.getElementById('setupLoginQr');
+    const msg = document.getElementById('setupLoginMessage');
+    const status = document.getElementById('setupLoginStatus');
+    if (btn.textContent.indexOf('已登录') === 0) { finishSetupGuide('login'); return; }
+    setupBusy = true; btn.disabled = true; stopSetupQrPolling();
+    box.classList.remove('hidden'); img.removeAttribute('src'); msg.textContent = '正在生成二维码…';
+    try {
+      const q = await api('/api/bili/login/start', { method: 'POST', body: '{}' });
+      setupQrKey = q.qrcodeKey || '';
+      img.src = q.imageDataUrl || '';
+      msg.textContent = '用哔哩哔哩客户端扫码';
+      btn.textContent = '刷新二维码'; btn.disabled = false;
+      setupQrPollTimer = setInterval(pollSetupLogin, 2000);
+      setTimeout(pollSetupLogin, 700);
+    } catch (e) {
+      btn.disabled = false; btn.textContent = '重新生成二维码';
+      if (status) status.textContent = '二维码生成失败：' + (e.message || '请稍后重试');
+    } finally { setupBusy = false; }
+  }
+
+  async function pollSetupLogin() {
+    if (!setupQrKey || !setupGuideOpen || setupStep !== 2) { stopSetupQrPolling(); return; }
+    try {
+      const r = await api('/api/bili/login/poll?key=' + encodeURIComponent(setupQrKey));
+      const msg = document.getElementById('setupLoginMessage');
+      if (r.message) msg.textContent = r.message;
+      if (r.status === 'confirmed') {
+        stopSetupQrPolling();
+        document.getElementById('setupLoginBox').classList.add('hidden');
+        await finishSetupGuide('login');
+      } else if (r.status === 'expired' || r.status === 'error') {
+        stopSetupQrPolling();
+        document.getElementById('setupLoginBtn').textContent = '重新生成二维码';
+      }
+    } catch (e) {
+      stopSetupQrPolling();
+      document.getElementById('setupLoginMessage').textContent = '状态查询失败：' + (e.message || '请重试');
+    }
+  }
+
+  async function finishSetupGuide(reason) {
+    stopSetupQrPolling();
+    setupGuideOpen = false;
+    const wizard = document.getElementById('setupWizard'); if (wizard) wizard.classList.add('hidden');
+    try {
+      const s = await api('/api/settings');
+      s.setupGuideDone = true;
+      await api('/api/settings', { method: 'POST', body: JSON.stringify(s) });
+    } catch (_) {}
+    if (reason === 'login') showToast('登录成功，开始使用');
+    else showToast('新手引导已完成 · 可在设置里重新打开');
+    refresh();
   }
 
   async function openPreviousRoundReview() {
@@ -781,15 +956,15 @@
   function showGateMissingConfig() {
     gate.classList.remove('hidden');
     gate.classList.remove('gate-fatal');
-    gateTitle.textContent = '未配置模型';
-    gateText.textContent = '配置 OpenAI 兼容 API 后即可开始推荐。';
+    gateTitle.textContent = '还差一步：连接模型';
+    gateText.textContent = '首次使用需要配置模型 API。点击下方大按钮，按引导完成设置。';
     gateText.classList.remove('hidden');
     gateHint.textContent = '';
     gateHint.classList.add('hidden');
     startBtn.classList.remove('hidden');
-    startBtn.textContent = '重试';
+    startBtn.textContent = '开始设置模型 API';
     gateSettingsBtn.classList.remove('hidden');
-    gateSettingsLabel.textContent = '去设置';
+    gateSettingsLabel.textContent = '打开完整设置';
   }
 
   function setLoading(title, text, isError = false) {
@@ -1448,6 +1623,10 @@
 
   startBtn.addEventListener('click', () => {
     if (!token) return;
+    if (state && !state.configured) {
+      showSetupGuide(1);
+      return;
+    }
     if (state && state.configured && state.round && !state.round.isComplete) {
       startFeed();
     } else {
@@ -2158,6 +2337,21 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
   document.getElementById('saveSettingsBtn').addEventListener('click', async () => {
     if (await saveSettingsForm(true)) { refresh(); }
   });
+  document.getElementById('savePrefsBtn').addEventListener('click', async () => {
+    if (await saveSettingsForm(true)) {
+      showToast('偏好与浏览模式已保存');
+      refresh();
+    }
+  });
+  document.getElementById('reopenSetupBtn').addEventListener('click', () => {
+    closeSheet();
+    showSetupGuide(1);
+  });
+  document.getElementById('setupApiSaveBtn').addEventListener('click', setupApiSaveAndTest);
+  document.getElementById('setupApiContinueBtn').addEventListener('click', () => showSetupStep(2));
+  document.getElementById('setupApiSkipBtn').addEventListener('click', () => showSetupStep(2));
+  document.getElementById('setupLoginBtn').addEventListener('click', startSetupLogin);
+  document.getElementById('setupLoginSkipBtn').addEventListener('click', () => finishSetupGuide('skip'));
   document.getElementById('testSettingsBtn').addEventListener('click', async () => {
     if (!(await saveSettingsForm(false))) return;
     setSettingsBusy(true);
@@ -2362,6 +2556,8 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
   window.onAndroidBack = function () {
     const modeChooser = document.getElementById('modeChooser');
     if (modeChooser && !modeChooser.classList.contains('hidden')) return true;
+    const setupWizard = document.getElementById('setupWizard');
+    if (setupWizard && !setupWizard.classList.contains('hidden')) { finishSetupGuide('skip'); return true; }
     if (commentsOpen) { closeComments(); return true; }
     if (sheetOpen) { closeSheet(); return true; }
     if (landscapeMode) { exitLandscapeVideo(); return true; }

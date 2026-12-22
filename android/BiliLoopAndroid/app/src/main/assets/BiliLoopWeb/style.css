@@ -2560,3 +2560,67 @@ html.immersive .voteBtn { width: 62px; height: 62px; }
 .mode-choice[data-mode="immersive"] .mode-choice-cta { background: linear-gradient(135deg, #8862e6, #c468b5); }
 .mode-chooser-status { min-height: 18px; margin-top: 8px; text-align: center; font-size: 12px; color: #b74770; }
 @media (min-width: 560px) { .mode-choice-grid { grid-template-columns: 1fr 1fr; } }
+
+/* ---- v1.22.0: functionally grouped settings + first-run setup wizard ---- */
+.settings-intro { margin-bottom: 2px; }
+.settings-intro-title { margin: 2px 0 5px; font-size: 24px; font-weight: 900; line-height: 1.25; letter-spacing: -.2px; }
+.settings-intro .panel-desc { margin-bottom: 0; font-size: 12.5px; }
+.settings-group {
+  margin-top: 15px; padding: 14px 14px 12px;
+  border: 1px solid #f7dbe8; border-radius: 18px; background: #fffbfd;
+  box-shadow: 0 3px 14px rgba(190,121,151,.06);
+}
+.settings-group-api { border-color: #f3bfd4; background: linear-gradient(165deg, #fffbfd 0%, #fff5fa 100%); }
+.settings-group-head { display: flex; align-items: center; gap: 10px; }
+.settings-group-index {
+  flex: none; width: 28px; height: 28px; display: grid; place-items: center;
+  border-radius: 50%; background: #ffe3ee; color: #b24977;
+  font-size: 12px; font-weight: 900;
+}
+.settings-group-kicker { font-size: 10.5px; font-weight: 800; letter-spacing: .9px; color: #be6887; }
+.settings-group-title { margin: 1px 0 0; font-size: 18px; font-weight: 900; line-height: 1.3; color: #3e2f40; }
+.settings-group-desc { margin: 8px 0 3px; font-size: 12px; line-height: 1.65; color: #806d79; }
+.settings-group .field-label { color: #7b626f; font-weight: 600; }
+.settings-group .check-row { color: #655060; }
+.settings-group-api .settings-actions { margin-top: 14px; }
+.settings-group .panel-note { margin-top: 8px; font-size: 11.5px; line-height: 1.65; }
+.settings-group-context .context-transfer-card { margin: 10px 0 0; padding: 0; border: 0; background: transparent; }
+.settings-group-experiment .experiment-setting-card { margin-top: 10px; padding-top: 0; border-top: 0; }
+.settings-group-advanced .panel-actions { margin-top: 11px; }
+
+.setup-wizard {
+  z-index: 270; align-items: center; justify-content: center; overflow-y: auto;
+  padding: 20px 16px calc(env(safe-area-inset-bottom) + 20px);
+  background: rgba(12,8,24,.94); backdrop-filter: blur(14px);
+}
+.setup-wizard-card {
+  width: 100%; max-width: 430px; margin: auto; padding: 22px 18px 16px;
+  border-radius: 24px; color: #2d2036;
+  background: linear-gradient(160deg, #fffafc 0%, #faf1ff 100%);
+  box-shadow: 0 24px 70px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.8);
+}
+.setup-wizard-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.setup-wizard-kicker { font-size: 11px; font-weight: 850; letter-spacing: 1.1px; color: #c35e84; }
+.setup-wizard-head h2 { margin: 4px 0 0; font-size: 27px; line-height: 1.25; letter-spacing: -.3px; }
+.setup-wizard-step {
+  flex: none; padding: 5px 10px; border-radius: 999px; color: #a44a70;
+  background: #ffe7ef; font-size: 11.5px; font-weight: 850; white-space: nowrap;
+}
+.setup-progress { height: 5px; margin: 13px 0 18px; border-radius: 999px; background: #f2e4ee; overflow: hidden; }
+.setup-progress i { display: block; width: 50%; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #fb7299, #c071dc); transition: width .25s ease; }
+.setup-step-kicker { font-size: 11px; font-weight: 850; letter-spacing: .8px; color: #bb5f85; }
+.setup-step h3 { margin: 3px 0 6px; font-size: 21px; line-height: 1.3; color: #34253b; }
+.setup-step-desc { margin: 0 0 10px; font-size: 12.5px; line-height: 1.7; color: #6f6077; }
+.setup-step .field-label { color: #755d6c; font-weight: 650; }
+.setup-step .field { color: #2d2036; }
+.setup-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 13px; }
+.setup-actions .pill { margin: 0; }
+.setup-step .panel-status { margin-top: 8px; font-size: 12px; line-height: 1.55; }
+.setup-step .panel-note { margin: 11px 0 0; font-size: 11.5px; line-height: 1.65; color: #887184; }
+.setup-login-box {
+  display: flex; flex-direction: column; align-items: center; gap: 7px;
+  margin-top: 14px; padding: 12px; border: 1px solid #efd9e8; border-radius: 16px; background: #fff;
+}
+.setup-login-qr { display: block; width: min(230px, 68vw); height: auto; }
+.setup-login-message { font-size: 12px; color: #6e5b72; text-align: center; }
+@media (min-width: 560px) { .setup-wizard-card { max-width: 480px; } }

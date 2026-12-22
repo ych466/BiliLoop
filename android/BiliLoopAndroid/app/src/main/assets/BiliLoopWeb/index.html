@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#FFF8FA">
   <title>BiliLoop</title>
 <link rel="icon" href="/brand-icon.png" type="image/png">
-  <link rel="stylesheet" href="/style.css?v=33">
+  <link rel="stylesheet" href="/style.css?v=34">
 </head>
 <body>
   <div id="app">
@@ -113,6 +113,49 @@
       </div>
     </div>
 
+    <div id="setupWizard" class="overlay setup-wizard hidden" role="dialog" aria-modal="true" aria-labelledby="setupWizardTitle">
+      <div class="setup-wizard-card">
+        <div class="setup-wizard-head">
+          <div><div class="setup-wizard-kicker">首次使用 · 快速开始</div><h2 id="setupWizardTitle">两步开始刷</h2></div>
+          <div class="setup-wizard-step" id="setupWizardStep">1 / 2</div>
+        </div>
+        <div class="setup-progress"><i id="setupProgressFill"></i></div>
+        <section id="setupStepApi" class="setup-step">
+          <div class="setup-step-kicker">步骤 1 · 必需</div>
+          <h3>连接你的模型 API</h3>
+          <p class="setup-step-desc">填入 OpenAI 兼容的模型接口；推荐需要它来搜索、选片和反思。保存后立即测试连接，成功了再下一步。</p>
+          <label class="field-label" for="setupBase">Base URL</label>
+          <input id="setupBase" class="field" type="url" inputmode="url" autocomplete="off" placeholder="https://api.deepseek.com/v1">
+          <label class="field-label" for="setupKey">API Key</label>
+          <input id="setupKey" class="field" type="password" autocomplete="off" placeholder="只保存在这台手机">
+          <label class="field-label" for="setupModel">模型名</label>
+          <input id="setupModel" class="field" type="text" autocomplete="off" placeholder="deepseek-chat">
+          <div id="setupApiStatus" class="panel-status" role="status"></div>
+          <div class="setup-actions">
+            <button id="setupApiSaveBtn" class="pill primary" type="button">保存并测试连接</button>
+            <button id="setupApiContinueBtn" class="pill hidden" type="button">已保存 · 下一步</button>
+            <button id="setupApiSkipBtn" class="pill" type="button">稍后在设置里配置</button>
+          </div>
+          <p class="panel-note">API Key 仅保存在本机，不上传，也不会写进导出文件。测试会向此 API 发一条最小请求。</p>
+        </section>
+        <section id="setupStepLogin" class="setup-step hidden">
+          <div class="setup-step-kicker">步骤 2 · 可选</div>
+          <h3>登录 B 站，画质更好一点</h3>
+          <p class="setup-step-desc">扫码登录后可使用更清晰的 DASH 播放、收藏夹冷启动等能力（只读，不会点赞或评论）。<b>不登录也能正常推荐和播放，直接跳过即可。</b></p>
+          <div id="setupLoginBox" class="setup-login-box hidden">
+            <img id="setupLoginQr" class="setup-login-qr" alt="B 站登录二维码">
+            <div id="setupLoginMessage" class="setup-login-message">用哔哩哔哩客户端扫码</div>
+          </div>
+          <div class="setup-actions">
+            <button id="setupLoginBtn" class="pill primary" type="button">生成登录二维码</button>
+            <button id="setupLoginSkipBtn" class="pill" type="button">跳过登录，开始使用</button>
+          </div>
+          <div id="setupLoginStatus" class="panel-status" role="status"></div>
+          <p class="panel-note">二维码过期可重新生成；扫码成功后会自动完成引导。也可点「跳过登录，开始使用」。</p>
+        </section>
+      </div>
+    </div>
+
     <div id="loading" class="overlay loading hidden" role="status" aria-live="polite">
       <div class="loading-inner">
         <img class="loading-cute" src="/elaina-anime-chibi.png" alt="" width="92" height="92">
@@ -143,65 +186,111 @@
           <section id="sheetMemory" class="sheet-panel"></section>
           <section id="sheetHistory" class="sheet-panel hidden"></section>
           <section id="sheetSettings" class="sheet-panel hidden">
-            <div class="panel-kicker">第三方模型</div>
-            <div class="panel-title">模型 API</div>
-            <label class="field-label" for="setBase">Base URL</label>
-            <input id="setBase" class="field" type="url" inputmode="url" autocomplete="off" placeholder="https://api.deepseek.com/v1">
-            <label class="field-label" for="setKey">API Key</label>
-            <input id="setKey" class="field" type="password" autocomplete="off" placeholder="只保存在这台手机">
-            <label class="field-label" for="setModel">模型名</label>
-            <input id="setModel" class="field" type="text" autocomplete="off" placeholder="deepseek-chat">
-            <div class="field-row">
-              <div class="field-col">
-                <label class="field-label" for="setDuration">单条最长（分钟，0 为不限）</label>
-                <input id="setDuration" class="field" type="number" min="0" max="180" inputmode="numeric">
+            <div class="settings-intro">
+              <div class="panel-kicker">设置</div>
+              <div class="settings-intro-title">按功能分组</div>
+              <p class="panel-desc">先配置模型 API，再按需调整偏好。每个区块都有对应的保存按钮。</p>
+            </div>
+
+            <section class="settings-group settings-group-api" aria-labelledby="settingsApiHeading">
+              <div class="settings-group-head">
+                <span class="settings-group-index">1</span>
+                <div><div class="settings-group-kicker">必需</div><h3 id="settingsApiHeading" class="settings-group-title">模型 API</h3></div>
               </div>
-              <div class="field-col">
-                <label class="field-label" for="setMode">探索档位</label>
-                <select id="setMode" class="field">
-                  <option value="balanced">平衡（探索 2）</option>
-                  <option value="conservative">保守（探索 1）</option>
-                  <option value="curious">好奇（探索 3）</option>
-                </select>
+              <p class="settings-group-desc">推荐生成、反思和联网搜索都使用这份配置。只保存在本机，不上传，也不会写进导出文件。需要兼容 OpenAI Chat Completions + tools。</p>
+              <label class="field-label" for="setBase">Base URL</label>
+              <input id="setBase" class="field" type="url" inputmode="url" autocomplete="off" placeholder="https://api.deepseek.com/v1">
+              <label class="field-label" for="setKey">API Key</label>
+              <input id="setKey" class="field" type="password" autocomplete="off" placeholder="只保存在这台手机">
+              <label class="field-label" for="setModel">模型名</label>
+              <input id="setModel" class="field" type="text" autocomplete="off" placeholder="deepseek-chat">
+              <div class="panel-actions settings-actions">
+                <button id="saveSettingsBtn" class="pill primary" type="button">保存 API 设置</button>
+                <button id="testSettingsBtn" class="pill" type="button">测试连接</button>
               </div>
-            </div>
-            <label class="check-row"><input id="setWeb" type="checkbox"><span>允许联网搜索</span></label>
-            <div class="immersive-setting-card">
-              <label class="check-row"><input id="setImmersive" type="checkbox"><span>沉浸模式（单按钮）</span></label>
-              <p class="panel-note">开启后视频铺满全屏，只保留一个「喜欢」按钮：<b>点击 = 喜欢并自动下一条；一条视频播放完还没点 = 记为不喜欢并自动下一条。</b>上滑跳过也算不喜欢。随时可在这里关闭，关闭后恢复喜欢/不喜欢两个按钮。</p>
-            </div>
-            <label class="field-label" for="setExtra">额外口味说明（可选）</label>
-            <textarea id="setExtra" class="field textarea" rows="3" placeholder="例如：周末想轻松一点"></textarea>
-            <label class="field-label" for="setAvoid">排除题材 / UP</label>
-            <textarea id="setAvoid" class="field textarea" rows="2" placeholder="例如：营销号"></textarea>
-            <div class="panel-actions">
-              <button id="saveSettingsBtn" class="pill primary" type="button">保存</button>
-              <button id="testSettingsBtn" class="pill" type="button">测试连接</button>
-            </div>
-            <div id="settingsStatus" class="panel-status"></div>
-            <p class="panel-note">API Key 仅保存在本机，不写入日志或导出。需兼容 OpenAI Chat Completions + tools。</p>
-            <div class="context-transfer-card">
-              <div class="field-label">偏好上下文</div>
-              <p class="panel-note">换设备继续用：迁移长期记忆、证据账本、已完成的历史评价和口味设置。只在本机写入 / 读取你选择的 JSON 文件，不上传云端；不含 API Key、B 站登录、当前轮或实验身份。文件包含偏好摘要与历史，请自行保管，只导入可信文件。</p>
+              <div id="settingsStatus" class="panel-status"></div>
+              <p class="panel-note">先保存，再测试连接。测试会用这里的配置向模型发一条最小请求。</p>
+            </section>
+
+            <section class="settings-group settings-group-prefs" aria-labelledby="settingsPrefsHeading">
+              <div class="settings-group-head">
+                <span class="settings-group-index">2</span>
+                <div><div class="settings-group-kicker">推荐与显示</div><h3 id="settingsPrefsHeading" class="settings-group-title">推荐与浏览偏好</h3></div>
+              </div>
+              <p class="settings-group-desc">调整推荐探索程度、口味与浏览方式。这里的保存不会改动上面的模型 API。</p>
+              <div class="field-row">
+                <div class="field-col">
+                  <label class="field-label" for="setDuration">单条最长（分钟，0 为不限）</label>
+                  <input id="setDuration" class="field" type="number" min="0" max="180" inputmode="numeric">
+                </div>
+                <div class="field-col">
+                  <label class="field-label" for="setMode">探索档位</label>
+                  <select id="setMode" class="field">
+                    <option value="balanced">平衡（探索 2）</option>
+                    <option value="conservative">保守（探索 1）</option>
+                    <option value="curious">好奇（探索 3）</option>
+                  </select>
+                </div>
+              </div>
+              <label class="check-row"><input id="setWeb" type="checkbox"><span>允许联网搜索</span></label>
+              <div class="immersive-setting-card">
+                <label class="check-row"><input id="setImmersive" type="checkbox"><span>沉浸模式（单按钮）</span></label>
+                <p class="panel-note">开启后视频铺满全屏，只保留一个「喜欢」按钮：<b>点击 = 喜欢并自动下一条；一条视频播放完还没点 = 记为不喜欢并自动下一条。</b>上滑跳过也算不喜欢。随时可在这里关闭，关闭后恢复喜欢/不喜欢两个按钮。</p>
+              </div>
+              <label class="field-label" for="setExtra">额外口味说明（可选）</label>
+              <textarea id="setExtra" class="field textarea" rows="3" placeholder="例如：周末想轻松一点"></textarea>
+              <label class="field-label" for="setAvoid">排除题材 / UP</label>
+              <textarea id="setAvoid" class="field textarea" rows="2" placeholder="例如：营销号"></textarea>
+              <div class="panel-actions settings-actions">
+                <button id="savePrefsBtn" class="pill primary" type="button">保存偏好与浏览模式</button>
+              </div>
+              <p class="panel-note">这里只保存推荐口味与显示模式，不会改动模型 API。</p>
+            </section>
+
+            <section class="settings-group settings-group-context" aria-labelledby="settingsContextHeading">
+              <div class="settings-group-head">
+                <span class="settings-group-index">3</span>
+                <div><div class="settings-group-kicker">换设备</div><h3 id="settingsContextHeading" class="settings-group-title">偏好上下文</h3></div>
+              </div>
+              <div class="context-transfer-card">
+                <div class="field-label">偏好上下文</div>
+                <p class="panel-note">换设备继续用：迁移长期记忆、证据账本、已完成的历史评价和口味设置。只在本机写入 / 读取你选择的 JSON 文件，不上传云端；不含 API Key、B 站登录、当前轮或实验身份。文件包含偏好摘要与历史，请自行保管，只导入可信文件。</p>
+                <div class="panel-actions">
+                  <button id="exportContextBtn" class="pill primary" type="button">导出上下文</button>
+                  <button id="importContextBtn" class="pill" type="button">导入上下文</button>
+                </div>
+                <input id="contextImportFile" type="file" accept=".json,application/json,text/plain" hidden>
+                <div id="contextTransferStatus" class="panel-status" role="status"></div>
+              </div>
+            </section>
+
+            <section class="settings-group settings-group-experiment" aria-labelledby="settingsExperimentHeading">
+              <div class="settings-group-head">
+                <span class="settings-group-index">4</span>
+                <div><div class="settings-group-kicker">可选</div><h3 id="settingsExperimentHeading" class="settings-group-title">Agent 改进计划</h3></div>
+              </div>
+              <div class="experiment-setting-card">
+                <div id="experimentSettingStatus" class="panel-status">读取中…</div>
+                <div class="panel-actions">
+                  <button id="experimentJoinBtn" class="pill primary hidden" type="button">加入计划</button>
+                  <button id="experimentRetryBtn" class="pill" type="button">重试连接</button>
+                  <button id="experimentLeaveBtn" class="pill" type="button">退出计划</button>
+                </div>
+                <p class="panel-note">默认关闭、可选加入；只发送匿名分组与每轮喜欢数。详见许可与隐私与下方说明。</p>
+              </div>
+            </section>
+
+            <section class="settings-group settings-group-advanced" aria-labelledby="settingsAdvancedHeading">
+              <div class="settings-group-head">
+                <span class="settings-group-index">5</span>
+                <div><div class="settings-group-kicker">其他</div><h3 id="settingsAdvancedHeading" class="settings-group-title">高级与重置</h3></div>
+              </div>
               <div class="panel-actions">
-                <button id="exportContextBtn" class="pill primary" type="button">导出上下文</button>
-                <button id="importContextBtn" class="pill" type="button">导入上下文</button>
+                <button id="reopenSetupBtn" class="pill" type="button">重新打开新手引导</button>
+                <button id="resetExperimentBtn" class="pill danger" type="button">重置实验（保留设置与登录）</button>
               </div>
-              <input id="contextImportFile" type="file" accept=".json,application/json,text/plain" hidden>
-              <div id="contextTransferStatus" class="panel-status" role="status"></div>
-            </div>
-            <div class="panel-actions">
-              <button id="resetExperimentBtn" class="pill danger" type="button">重置实验（保留设置与登录）</button>
-            </div>
-            <div class="experiment-setting-card">
-              <div class="field-label">Agent 改进计划（可选）</div>
-              <div id="experimentSettingStatus" class="panel-status">读取中…</div>
-              <div class="panel-actions">
-                <button id="experimentJoinBtn" class="pill primary hidden" type="button">加入计划</button>
-                <button id="experimentRetryBtn" class="pill" type="button">重试连接</button>
-                <button id="experimentLeaveBtn" class="pill" type="button">退出计划</button>
-              </div>
-            </div>
+              <p class="panel-note">重置实验会清空轮次、历史、记忆和 TasteLedger，但保留模型、偏好、B 站登录与实验身份。</p>
+            </section>
           </section>
           <section id="sheetAccount" class="sheet-panel hidden">
             <div class="panel-kicker">B 站账号</div>
@@ -292,6 +381,6 @@
     </section>
   </template>
 
-<script src="/app.js?v=29" defer></script>
+<script src="/app.js?v=30" defer></script>
 </body>
 </html>
