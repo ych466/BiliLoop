@@ -15,6 +15,7 @@
   const toastEl = document.getElementById('toast');
   const slideTpl = document.getElementById('slideTpl');
   const gateSettingsBtn = document.getElementById('gateSettingsBtn');
+  const gateSettingsLabel = document.getElementById('gateSettingsLabel');
   const meSheet = document.getElementById('meSheet');
   const closeMe = document.getElementById('closeMe');
   const sheetTabs = Array.from(document.querySelectorAll('.sheet-tab'));
@@ -626,7 +627,8 @@
     gateHint.classList.add('hidden');
     startBtn.classList.remove('hidden');
     startBtn.textContent = '开始刷';
-    gateSettingsBtn.classList.add('hidden');
+    gateSettingsBtn.classList.remove('hidden');
+    gateSettingsLabel.textContent = '去设置';
   }
 
   function showGateMissingConfig() {
@@ -640,7 +642,7 @@
     startBtn.classList.remove('hidden');
     startBtn.textContent = '重试';
     gateSettingsBtn.classList.remove('hidden');
-    gateSettingsBtn.textContent = '去设置';
+    gateSettingsLabel.textContent = '去设置';
   }
 
   function setLoading(title, text, isError = false) {

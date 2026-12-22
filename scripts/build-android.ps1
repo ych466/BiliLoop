@@ -32,7 +32,7 @@ $apk = Join-Path $project 'app\build\outputs\apk\release\app-release.apk'
 if (-not (Test-Path -LiteralPath $apk)) { throw "APK not found: $apk" }
 $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
-$target = Join-Path $dist 'BiliLoop-1.19.2.apk'
+$target = Join-Path $dist 'BiliLoop-1.19.3.apk'
 Copy-Item -LiteralPath $apk -Destination $target -Force
 $hash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
 Write-Host "APK: $target"

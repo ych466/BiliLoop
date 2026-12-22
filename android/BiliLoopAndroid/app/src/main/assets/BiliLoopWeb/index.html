@@ -6,24 +6,37 @@
 <meta name="theme-color" content="#FFF8FA">
   <title>BiliLoop</title>
 <link rel="icon" href="/brand-icon.png" type="image/png">
-  <link rel="stylesheet" href="/style.css?v=28">
+  <link rel="stylesheet" href="/style.css?v=29">
 </head>
 <body>
   <div id="app">
     <div id="feed" class="feed" aria-label="BiliLoop 推荐流"></div>
     <div id="danmakuLayer" class="danmaku-layer" aria-hidden="true"></div>
 
-    <div id="gate" class="overlay gate gate-minimal">
+    <div id="gate" class="overlay gate gate-v3">
       <div class="gate-inner">
         <div class="gate-brand" aria-label="BiliLoop">
-          <img class="gate-brand-icon" src="/brand-icon.png" alt="" width="40" height="40">
+          <img class="gate-brand-icon" src="/brand-icon.png" alt="" width="42" height="42">
           <span>BiliLoop</span>
         </div>
-        <h1 id="gateTitle">今天想看点什么？</h1>
-        <button id="startBtn" class="primaryBtn gate-start" type="button">开始刷</button>
-        <p id="gateText" class="gate-message hidden"></p>
-        <p id="gateHint" class="tiny gate-hint hidden"></p>
-        <button id="gateSettingsBtn" class="ghostBtn gate-settings hidden" type="button">去设置</button>
+        <section class="gate-hero" aria-label="推荐入口">
+          <div class="gate-avatar-wrap">
+            <img class="gate-avatar" src="/elaina-gate-avatar.png" alt="伊莲娜头像" width="152" height="152">
+            <span class="gate-spark gate-spark-one" aria-hidden="true">✦</span>
+            <span class="gate-spark gate-spark-two" aria-hidden="true">✦</span>
+          </div>
+          <h1 id="gateTitle" class="gate-speech">今天想看点什么？</h1>
+          <p id="gateText" class="gate-message hidden"></p>
+          <p id="gateHint" class="tiny gate-hint hidden"></p>
+          <button id="startBtn" class="primaryBtn gate-start" type="button">开始刷</button>
+        </section>
+        <button id="gateSettingsBtn" class="ghostBtn gate-settings" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 7h9M17 7h3M4 17h3M11 17h9"/>
+            <circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/>
+          </svg>
+          <span id="gateSettingsLabel">去设置</span>
+        </button>
       </div>
     </div>
 
@@ -233,6 +246,6 @@
     </section>
   </template>
 
-<script src="/app.js?v=25" defer></script>
+<script src="/app.js?v=26" defer></script>
 </body>
 </html>
