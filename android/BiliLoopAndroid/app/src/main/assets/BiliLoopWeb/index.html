@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#FFF8FA">
   <title>BiliLoop</title>
 <link rel="icon" href="/brand-icon.png" type="image/png">
-  <link rel="stylesheet" href="/style.css?v=30">
+  <link rel="stylesheet" href="/style.css?v=31">
 </head>
 <body>
   <div id="app">
@@ -209,9 +209,12 @@
       <header class="topbar">
         <div class="brand"><span class="brand-dot"></span>BiliLoop</div>
         <div class="top-right">
+          <button class="review-back hidden" type="button" aria-label="回到当前轮">回到当前</button>
           <button class="undo-btn hidden" type="button" title="撤回上一票" aria-label="撤回上一票">↩</button>
           <button class="danmu-toggle active" type="button" aria-pressed="true" title="显示/隐藏弹幕">弹</button>
           <div class="progress"><span class="round-label"></span><span class="count-label"></span></div>
+          <button class="review-prev-btn hidden" type="button" title="回看上一轮" aria-label="回看上一轮">上轮</button>
+          <button class="immersive-toggle" type="button" aria-label="沉浸模式" aria-pressed="false">沉浸</button>
           <button class="me-btn" type="button">我的</button>
         </div>
       </header>
@@ -256,6 +259,6 @@
     </section>
   </template>
 
-<script src="/app.js?v=27" defer></script>
+<script src="/app.js?v=28" defer></script>
 </body>
 </html>

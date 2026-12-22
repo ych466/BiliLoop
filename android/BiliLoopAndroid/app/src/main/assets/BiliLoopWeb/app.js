@@ -103,6 +103,16 @@
   let danmuNextLane = 0;
   let danmuNodes = [];
   const DANMAKU_MAX_NODES = 24;
+  let reviewMode = false;
+  let reviewHistory = [];
+  let reviewRound = null;
+  let reviewReturnIndex = 0;
+  let reviewRestoreIndex = -1;
+  let reviewOpening = false;
+  let lastReviewNavAt = 0;
+  let pullReview = null;
+  let immersiveMode = false;
+  try { immersiveMode = sessionStorage.getItem('bliImmersive') === '1'; } catch (_) {}
 
   function api(path, options = {}) {
     const headers = new Headers(options.headers || {});
@@ -595,8 +605,87 @@
   }
 
   function updateUndoButtons(s) {
-    const show = !!(s && s.canUndo && s.round && !s.round.isComplete);
+    const show = !reviewMode && !!(s && s.canUndo && s.round && !s.round.isComplete);
     document.querySelectorAll('.undo-btn').forEach((b) => b.classList.toggle('hidden', !show));
+  }
+
+  function updateReviewAffordances() {
+    document.querySelectorAll('.review-back').forEach((b) => b.classList.toggle('hidden', !reviewMode));
+    const canPrev = reviewMode
+      ? reviewHistory.some((r) => Number(r.number) < Number(reviewRound && reviewRound.number))
+      : !!(state && state.round && Number(state.round.number) > 1);
+    document.querySelectorAll('.review-prev-btn').forEach((b) => b.classList.toggle('hidden', !canPrev));
+  }
+
+  function updateImmersiveControls() {
+    document.documentElement.classList.toggle('immersive', immersiveMode);
+    document.querySelectorAll('.immersive-toggle').forEach((b) => {
+      b.textContent = immersiveMode ? '退出' : '沉浸';
+      b.setAttribute('aria-pressed', immersiveMode ? 'true' : 'false');
+      b.setAttribute('aria-label', immersiveMode ? '退出沉浸模式' : '沉浸模式');
+    });
+  }
+
+  function setImmersive(on) {
+    immersiveMode = !!on;
+    updateImmersiveControls();
+    try { sessionStorage.setItem('bliImmersive', immersiveMode ? '1' : '0'); } catch (_) {}
+    if (immersiveMode) hidePlayerDock();
+    if (started && activeIndex >= 0) {
+      requestAnimationFrame(() => { feed.scrollTop = activeIndex * feed.clientHeight; });
+    }
+  }
+
+  async function openPreviousRoundReview() {
+    if (reviewOpening || !started || !state || !state.round) return;
+    if (Date.now() - lastReviewNavAt < 500) return;
+    lastReviewNavAt = Date.now();
+    if (reviewMode) {
+      const target = reviewHistory.find((r) => Number(r.number) < Number(reviewRound && reviewRound.number));
+      if (!target) { showToast('已经是第一轮了'); return; }
+      enterRoundReview(target);
+      return;
+    }
+    reviewOpening = true;
+    try {
+      const h = await api('/api/history');
+      const list = Array.isArray(h.rounds) ? h.rounds : [];
+      const cur = Number(state.round && state.round.number);
+      const target = list.find((r) => Number(r.number) < cur);
+      if (!target) { showToast('还没有上一轮可回看'); return; }
+      reviewHistory = list;
+      reviewReturnIndex = activeIndex;
+      enterRoundReview(target);
+    } catch (e) {
+      showToast('读取上一轮失败：' + (e.message || '请稍后重试'));
+    } finally { reviewOpening = false; }
+  }
+
+  function enterRoundReview(round) {
+    reviewMode = true;
+    reviewRound = round;
+    document.documentElement.classList.add('review-mode');
+    buildRound(round);
+    updateReviewAffordances();
+    updateImmersiveControls();
+    showToast('回看第 ' + round.number + ' 轮 · 下拉看更早，或点「回到当前」');
+  }
+
+  function exitRoundReview() {
+    if (!reviewMode) return;
+    reviewMode = false;
+    reviewRound = null;
+    reviewHistory = [];
+    document.documentElement.classList.remove('review-mode');
+    reviewRestoreIndex = reviewReturnIndex;
+    updateReviewAffordances();
+    if (state && state.round) {
+      buildRound(state.round);
+    } else {
+      refresh();
+    }
+    updateImmersiveControls();
+    showToast('回到当前轮');
   }
 
   function formatClock(sec) {
@@ -706,6 +795,7 @@
    * state until it is ready.
    */
   function ensureNextRoundPrefetch() {
+    if (reviewMode) return;
     const round = state && state.round;
     const atLast = !!(started && round && !round.isComplete && items.length > 0 &&
       activeIndex === items.length - 1);
@@ -787,7 +877,10 @@
   function applyState(s) {
     state = s;
     if (!s) return;
+    // 历史回看是只读的同一套 feed；后台 refresh 不得把当前轮塞回正在回看的 slides。
+    if (reviewMode) return;
     updateUndoButtons(s);
+    updateReviewAffordances();
 
     if (!s.configured && !s.round) {
       stopNextRoundWatch();
@@ -957,7 +1050,7 @@
         slide.querySelector('.bg').style.backgroundImage = 'url("' + cover.replace(/"/g, '%22') + '")';
         slide.querySelector('.cover').style.backgroundImage = 'url("' + cover.replace(/"/g, '%22') + '")';
       }
-      slide.querySelector('.round-label').textContent = '第 ' + round.number + ' 轮';
+      slide.querySelector('.round-label').textContent = (reviewMode ? '回看 · ' : '') + '第 ' + round.number + ' 轮';
       slide.querySelector('.count-label').textContent = (index + 1) + ' / ' + items.length;
       slide.querySelector('.title').textContent = item.title || '';
       slide.querySelector('.byline').textContent = formatByline(item);
@@ -1024,19 +1117,44 @@
       }
       slide.querySelector('.undo-btn').addEventListener('click', undoLastVote);
       slide.querySelector('.me-btn').addEventListener('click', () => openSheet(activeSheetTab));
+      const reviewBack = slide.querySelector('.review-back');
+      if (reviewBack) reviewBack.addEventListener('click', (ev) => { ev.stopPropagation(); exitRoundReview(); });
+      const reviewPrev = slide.querySelector('.review-prev-btn');
+      if (reviewPrev) reviewPrev.addEventListener('click', (ev) => { ev.stopPropagation(); openPreviousRoundReview(); });
+      const immersiveBtn = slide.querySelector('.immersive-toggle');
+      if (immersiveBtn) immersiveBtn.addEventListener('click', (ev) => { ev.stopPropagation(); setImmersive(!immersiveMode); });
       feed.appendChild(slide);
       setSlideRating(index, item.verdict);
+      if (reviewMode) {
+        slide.querySelectorAll('.voteBtn').forEach((btn) => { btn.disabled = true; });
+        slide.querySelector('.hint').textContent = item.verdict === 1 ? '历史回看 · 已喜欢' : '历史回看 · 已不喜欢';
+      }
     });
 
     const end = document.createElement('section');
-    end.className = 'slide end-slide';
     end.dataset.index = String(items.length);
-    end.innerHTML = '<div class="spinner"></div><h2>正在生成下一轮…</h2>';
+    if (reviewMode) {
+      end.className = 'slide end-slide review-end-slide';
+      end.innerHTML = '<div class="review-end-kicker">历史回看</div><h2>第 ' + round.number + ' 轮回看结束</h2>' +
+        '<p>在每轮的第一张继续下滑，可以看更早一轮。</p>' +
+        '<button class="review-end-back primaryBtn" type="button">回到当前轮</button>';
+      end.querySelector('.review-end-back').addEventListener('click', exitRoundReview);
+    } else {
+      end.className = 'slide end-slide';
+      end.innerHTML = '<div class="spinner"></div><h2>正在生成下一轮…</h2>';
+    }
     feed.appendChild(end);
 
     let firstUnrated = items.findIndex((i) => i.verdict === null || i.verdict === undefined);
     if (firstUnrated < 0) firstUnrated = Math.max(0, items.length - 1);
-    bootIndex = firstUnrated;
+    if (reviewMode) {
+      bootIndex = 0;
+    } else if (reviewRestoreIndex >= 0) {
+      bootIndex = Math.max(0, Math.min(items.length - 1, reviewRestoreIndex));
+      reviewRestoreIndex = -1;
+    } else {
+      bootIndex = firstUnrated;
+    }
 
     if (started) {
       // A seamless promotion happens while the previous swipe/fling may still
@@ -1059,6 +1177,8 @@
       }, 380);
     }
     updateUndoButtons(state);
+    updateReviewAffordances();
+    updateImmersiveControls();
   }
 
   function syncRound(round) {
@@ -1164,6 +1284,7 @@
   }
 
   async function onVote(index, vote) {
+    if (reviewMode) { showToast('历史回看只读，不能改票'); return; }
     if (!started || !items[index]) return;
     const existingVerdict = items[index].verdict;
     if (existingVerdict !== null && existingVerdict !== undefined && Number(existingVerdict) === vote) return;
@@ -1199,6 +1320,7 @@
   }
 
   async function undoLastVote() {
+    if (reviewMode) { showToast('历史回看只读，不能撤回'); return; }
     if (undoInFlight || !state || !state.canUndo) return;
     undoInFlight = true;
     const oldRoundNumber = roundNumber;
@@ -1244,7 +1366,7 @@
     if (newIndex === activeIndex) return;
     const oldIndex = activeIndex;
     const activeRoundNumber = roundNumber;
-    if (newIndex > oldIndex) {
+    if (!reviewMode && newIndex > oldIndex) {
       for (let k = Math.max(0, oldIndex); k < newIndex; k++) {
         if (k >= items.length) break;
         const item = items[k];
@@ -1288,6 +1410,38 @@
     clearTimeout(scrollTimer);
     scrollTimer = setTimeout(onScrollSettled, 130);
   }, { passive: true });
+
+  // Pull down from the first slide to step back one completed round.
+  feed.addEventListener('touchstart', (e) => {
+    if (!started || reviewOpening || e.touches.length !== 1) return;
+    if (activeIndex !== 0 || feed.scrollTop > 2) return;
+    if (e.target && e.target.closest && e.target.closest('input,button,.player-dock')) return;
+    const t = e.touches[0];
+    pullReview = { id: t.identifier, x: t.clientX, y: t.clientY, lastX: t.clientX, lastY: t.clientY };
+  }, { passive: true });
+  feed.addEventListener('touchmove', (e) => {
+    if (!pullReview || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    if (t.identifier !== pullReview.id) return;
+    pullReview.lastX = t.clientX;
+    pullReview.lastY = t.clientY;
+  }, { passive: true });
+  feed.addEventListener('touchend', (e) => {
+    if (!pullReview) return;
+    const g = pullReview;
+    pullReview = null;
+    const t = e.changedTouches && e.changedTouches[0];
+    if (!t || t.identifier !== g.id) return;
+    const dy = t.clientY - g.y, dx = t.clientX - g.x;
+    if (dy >= 72 && Math.abs(dx) < dy && activeIndex === 0 && feed.scrollTop <= 2) openPreviousRoundReview();
+  }, { passive: true });
+  feed.addEventListener('touchcancel', () => { pullReview = null; });
+  feed.addEventListener('wheel', (e) => {
+    if (e.deltaY < -40 && activeIndex === 0 && feed.scrollTop <= 0) {
+      e.preventDefault();
+      openPreviousRoundReview();
+    }
+  }, { passive: false });
 
   window.addEventListener('resize', () => {
     if (started && activeIndex >= 0) {
@@ -2128,6 +2282,8 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
     if (commentsOpen) { closeComments(); return true; }
     if (sheetOpen) { closeSheet(); return true; }
     if (landscapeMode) { exitLandscapeVideo(); return true; }
+    if (reviewMode) { exitRoundReview(); return true; }
+    if (immersiveMode) { setImmersive(false); return true; }
     return false;
   };
   window.__onNativeVideoEvent = function (event, message) {
@@ -2293,6 +2449,7 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
   if (!token) {
     showFatalGate('页面加载失败，请重启应用。');
   } else {
+    updateImmersiveControls();
     refresh();
     initExperimentConsentUI();
   }
