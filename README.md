@@ -6,7 +6,7 @@
 
 欢迎关注：[https://space.bilibili.com/74110886?spm_id_from=333.1365.0.0](https://space.bilibili.com/74110886?spm_id_from=333.1365.0.0)
 
-**当前源码版本：v1.20.0（versionCode 51）** · Android 8.0+ · 推荐逻辑与记忆都在手机本地运行 · 非官方开源项目，与哔哩哔哩官方无关联。
+**当前源码版本：v1.20.1（versionCode 52）** · Android 8.0+ · 推荐逻辑与记忆都在手机本地运行 · 非官方开源项目，与哔哩哔哩官方无关联。
 
 <p>
   <img src="docs/screenshots/android-phone-v1194-gate.png" width="330" alt="BiliLoop 开始页">
