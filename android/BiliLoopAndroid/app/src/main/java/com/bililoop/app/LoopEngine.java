@@ -902,6 +902,7 @@ public class LoopEngine {
                 JSONObject ready = pref.optJSONObject("round");
                 if (ready != null) {
                     ready.put("status", "pending");
+                    copyPrefetchTiming(ready, pref);
                     state.getJSONArray("rounds").put(ready);
                     state.remove("prefetch");
                     error = null;
@@ -1046,6 +1047,7 @@ public class LoopEngine {
                 pending.put("status", "rated");
                 pending.put("ratedAt", System.currentTimeMillis());
                 nextRound.put("status", "pending");
+                copyPrefetchTiming(nextRound, pref);
                 state.getJSONArray("rounds").put(nextRound);
                 state.remove("prefetch");
                 error = null;
@@ -1111,6 +1113,14 @@ public class LoopEngine {
             return;
         }
         worker.submit(() -> prefetchOnly(epoch, snap, cfg, number));
+    }
+
+    /** Persist the background pipeline timing on the round so slowdown can be audited later. */
+    private static void copyPrefetchTiming(JSONObject round, JSONObject pref) throws Exception {
+        round.put("prefetchStartedAt", pref.optLong("startedAt", 0));
+        round.put("prefetchReadyAt", pref.optLong("finishedAt", 0));
+        round.put("prefetchReflectMs", pref.optLong("reflectMs", 0));
+        round.put("prefetchGenerateMs", pref.optLong("generateMs", 0));
     }
 
     private void generateOnly(long epoch, JSONObject snap, JSONObject cfg, int nextNumber) {
