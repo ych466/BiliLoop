@@ -2415,7 +2415,7 @@ html.landscape-player .slide.playing .video-shell {
 .context-transfer-card .panel-status { min-height: 0; margin-top: 8px; font-size: 12px; }
 
 /* ---- v1.20.0: previous-round review + immersive full-screen feed ---- */
-.review-prev-btn, .review-back, .immersive-toggle {
+.review-prev-btn, .review-back, .immersive-toggle, .immersive-exit {
   display: inline-flex; align-items: center; justify-content: center;
   border: 1px solid rgba(156,220,255,.42); border-radius: 999px;
   padding: 4px 6px; font-size: 10px; font-weight: 800; line-height: 1.2;
@@ -2464,6 +2464,7 @@ html.immersive .topbar .me-btn,
 html.immersive .topbar .review-prev-btn { display: none !important; }
 html.immersive .topbar .top-right { margin-left: auto; gap: 6px; pointer-events: auto; }
 html.immersive .topbar .top-right .immersive-toggle { display: inline-flex !important; }
+html.immersive .topbar .top-right .immersive-exit:not(.hidden) { display: inline-flex !important; }
 html.immersive .topbar .top-right .review-back:not(.hidden) { display: inline-flex !important; }
 html.immersive .stage { position: absolute; inset: 0; z-index: 1; padding: 0; display: block; }
 html.immersive .video-shell {
@@ -2491,3 +2492,71 @@ html.immersive .voteBtn {
 html.immersive .voteBtn .vote-icon { font-size: 23px; line-height: 1; }
 html.immersive .hint { display: none; }
 html.immersive .player-dock { z-index: 28; padding-bottom: max(1px, env(safe-area-inset-bottom)); }
+
+/* ---- v1.21.0: at-home mode choice + single-like immersive mode ---- */
+.immersive-setting-card {
+  margin: 13px 0 2px; padding: 9px 12px 8px;
+  border: 1px solid rgba(251,114,153,.3); border-radius: 14px;
+  background: rgba(251,114,153,.06);
+}
+.immersive-setting-card .check-row { margin: 0; }
+.immersive-setting-card .panel-note { margin: 5px 0 0; font-size: 12px; line-height: 1.65; }
+html.immersive .actions .dislikeBtn { display: none !important; }
+html.immersive .actions { right: 14px; width: 64px; }
+html.immersive .voteBtn { width: 62px; height: 62px; }
+
+.mode-chooser {
+  z-index: 260; align-items: center; justify-content: center; overflow-y: auto;
+  padding: 20px 16px calc(env(safe-area-inset-bottom) + 20px);
+  background: rgba(12,8,24,.93); backdrop-filter: blur(14px);
+}
+.mode-chooser-card {
+  width: 100%; max-width: 430px; margin: auto; padding: 22px 18px 16px;
+  border-radius: 24px; color: #2d2036;
+  background: linear-gradient(160deg, #fffafc 0%, #faf1ff 100%);
+  box-shadow: 0 24px 70px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.8);
+}
+.mode-kicker { font-size: 11px; font-weight: 850; letter-spacing: 1.2px; color: #c35e84; }
+.mode-chooser-card h2 { margin: 6px 0 5px; font-size: 26px; line-height: 1.25; letter-spacing: -.3px; }
+.mode-chooser-sub { margin: 0 0 14px; font-size: 12.5px; line-height: 1.65; color: #766879; }
+.mode-choice-grid { display: grid; grid-template-columns: 1fr; gap: 11px; }
+.mode-choice {
+  display: flex; flex-direction: column; gap: 6px; width: 100%; padding: 10px;
+  text-align: left; color: #2d2036; cursor: pointer; font: inherit;
+  border: 1.5px solid #f0d9e7; border-radius: 18px; background: #fff;
+  box-shadow: 0 4px 16px rgba(164,107,145,.08);
+  transition: transform .12s ease, border-color .12s ease, box-shadow .12s ease;
+}
+.mode-choice:active { transform: scale(.99); }
+.mode-choice:hover { border-color: #f6a7c2; box-shadow: 0 7px 20px rgba(251,114,153,.16); }
+.mode-mock {
+  position: relative; width: 100%; height: 86px; overflow: hidden; border-radius: 12px;
+  background: linear-gradient(135deg, #1c143b 0%, #47326c 58%, #62447b 100%);
+  color: #fff;
+}
+.mock-video { position: absolute; inset: 0; display: grid; place-items: center; font-size: 25px; opacity: .42; }
+.mock-duo { position: absolute; left: 10%; right: 10%; bottom: 8px; display: flex; gap: 6px; }
+.mock-duo span { flex: 1; height: 22px; display: grid; place-items: center; border-radius: 999px; font-size: 11px; font-weight: 850; }
+.mock-like { background: linear-gradient(135deg, #fb7299, #f39cc5); color: #fff; }
+.mock-dislike { background: rgba(255,255,255,.2); color: #fff; }
+.mode-mock-immersive { background: linear-gradient(160deg, #0f0b21 0%, #211742 55%, #3d234a 100%); }
+.mode-mock-immersive::before {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(180deg, transparent 0 58%, rgba(0,0,0,.55) 100%);
+}
+.mock-immersive-like {
+  position: absolute; right: 12px; bottom: 14px; width: 36px; height: 36px;
+  display: grid; place-items: center; border-radius: 50%;
+  background: linear-gradient(135deg, #fb7299, #ffa1c2); color: #fff;
+  font-size: 20px; font-weight: 900; box-shadow: 0 5px 15px rgba(251,114,153,.45);
+}
+.mock-immersive-note { position: absolute; left: 12px; bottom: 15px; z-index: 1; font-size: 10.5px; font-weight: 700; color: rgba(255,255,255,.9); }
+.mode-choice-name { margin-top: 2px; font-size: 17px; font-weight: 900; }
+.mode-choice-desc { margin: 0; font-size: 12px; line-height: 1.6; color: #65586e; }
+.mode-choice-cta {
+  margin-top: 2px; align-self: flex-start; padding: 6px 11px; border-radius: 999px;
+  font-size: 11.5px; font-weight: 850; color: #fff; background: linear-gradient(135deg, #f68eac, #e471a2);
+}
+.mode-choice[data-mode="immersive"] .mode-choice-cta { background: linear-gradient(135deg, #8862e6, #c468b5); }
+.mode-chooser-status { min-height: 18px; margin-top: 8px; text-align: center; font-size: 12px; color: #b74770; }
+@media (min-width: 560px) { .mode-choice-grid { grid-template-columns: 1fr 1fr; } }

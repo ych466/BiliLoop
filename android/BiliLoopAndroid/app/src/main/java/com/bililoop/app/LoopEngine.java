@@ -120,6 +120,8 @@ public class LoopEngine {
         s.put("methodInstructions", "");
         s.put("methodModeSlots", new JSONArray());
         s.put("methodTemperature", 0.6);
+        s.put("immersiveMode", false);
+        s.put("immersiveChosen", false);
         return s;
     }
 
@@ -383,6 +385,8 @@ public class LoopEngine {
             double methodTemp = in.optDouble("methodTemperature", s.optDouble("methodTemperature", 0.6));
             if (Double.isNaN(methodTemp)) methodTemp = 0.6;
             s.put("methodTemperature", Math.max(0.0, Math.min(1.5, methodTemp)));
+            s.put("immersiveMode", in.optBoolean("immersiveMode", s.optBoolean("immersiveMode", false)));
+            s.put("immersiveChosen", in.optBoolean("immersiveChosen", s.optBoolean("immersiveChosen", false)));
             String afterSig = generationSettingsSig(s);
             boolean promptChanged = !beforeSig.equals(afterSig);
             saveLocked();

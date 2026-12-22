@@ -112,7 +112,8 @@
   let lastReviewNavAt = 0;
   let pullReview = null;
   let immersiveMode = false;
-  try { immersiveMode = sessionStorage.getItem('bliImmersive') === '1'; } catch (_) {}
+  let modeChooserShown = false;
+  let modeChoiceBusy = false;
 
   function api(path, options = {}) {
     const headers = new Headers(options.headers || {});
@@ -619,21 +620,75 @@
 
   function updateImmersiveControls() {
     document.documentElement.classList.toggle('immersive', immersiveMode);
-    document.querySelectorAll('.immersive-toggle').forEach((b) => {
-      b.textContent = immersiveMode ? '退出' : '沉浸';
-      b.setAttribute('aria-pressed', immersiveMode ? 'true' : 'false');
-      b.setAttribute('aria-label', immersiveMode ? '退出沉浸模式' : '沉浸模式');
-    });
+    document.querySelectorAll('.immersive-exit').forEach((b) => b.classList.toggle('hidden', !immersiveMode));
   }
 
   function setImmersive(on) {
     immersiveMode = !!on;
     updateImmersiveControls();
-    try { sessionStorage.setItem('bliImmersive', immersiveMode ? '1' : '0'); } catch (_) {}
     if (immersiveMode) hidePlayerDock();
     if (started && activeIndex >= 0) {
       requestAnimationFrame(() => { feed.scrollTop = activeIndex * feed.clientHeight; });
     }
+  }
+
+  async function exitImmersive() {
+    if (!immersiveMode) return;
+    setImmersive(false);
+    showToast('已退出沉浸模式 · 可在设置里重新开启');
+    try {
+      const s = await api('/api/settings');
+      s.immersiveMode = false;
+      s.immersiveChosen = true;
+      await api('/api/settings', { method: 'POST', body: JSON.stringify(s) });
+      const cb = document.getElementById('setImmersive');
+      if (cb) cb.checked = false;
+    } catch (e) {
+      showToast('已退出；设置保存失败，请稍后重试');
+    }
+  }
+
+  function showModeChooser() {
+    if (modeChooserShown) return;
+    const chooser = document.getElementById('modeChooser');
+    if (!chooser) return;
+    modeChooserShown = true;
+    chooser.classList.remove('hidden');
+  }
+
+  async function loadViewModeSetting() {
+    try {
+      const s = await api('/api/settings');
+      setImmersive(s.immersiveMode === true);
+      const cb = document.getElementById('setImmersive');
+      if (cb) cb.checked = s.immersiveMode === true;
+      if (s.immersiveChosen !== false) return;
+      const st = await api('/api/experiment/status');
+      if (st && st.agreementAccepted) showModeChooser();
+    } catch (_) { /* local settings unavailable: keep standard mode */ }
+  }
+
+  async function chooseViewMode(mode) {
+    if (modeChoiceBusy) return;
+    modeChoiceBusy = true;
+    const status = document.getElementById('modeChooserStatus');
+    if (status) status.textContent = '正在保存…';
+    try {
+      const s = await api('/api/settings');
+      s.immersiveMode = mode === 'immersive';
+      s.immersiveChosen = true;
+      const r = await api('/api/settings', { method: 'POST', body: JSON.stringify(s) });
+      const saved = (r && r.settings) || s;
+      setImmersive(saved.immersiveMode === true);
+      const cb = document.getElementById('setImmersive');
+      if (cb) cb.checked = saved.immersiveMode === true;
+      document.getElementById('modeChooser').classList.add('hidden');
+      showToast(saved.immersiveMode === true
+        ? '已选择沉浸模式 · 点♥喜欢并下一条，播完没点=不喜欢'
+        : '已选择标准模式 · 之后可在设置里切换');
+    } catch (e) {
+      if (status) status.textContent = '保存失败：' + (e.message || '请重试');
+    } finally { modeChoiceBusy = false; }
   }
 
   async function openPreviousRoundReview() {
@@ -1121,8 +1176,8 @@
       if (reviewBack) reviewBack.addEventListener('click', (ev) => { ev.stopPropagation(); exitRoundReview(); });
       const reviewPrev = slide.querySelector('.review-prev-btn');
       if (reviewPrev) reviewPrev.addEventListener('click', (ev) => { ev.stopPropagation(); openPreviousRoundReview(); });
-      const immersiveBtn = slide.querySelector('.immersive-toggle');
-      if (immersiveBtn) immersiveBtn.addEventListener('click', (ev) => { ev.stopPropagation(); setImmersive(!immersiveMode); });
+      const immersiveExit = slide.querySelector('.immersive-exit');
+      if (immersiveExit) immersiveExit.addEventListener('click', (ev) => { ev.stopPropagation(); exitImmersive(); });
       feed.appendChild(slide);
       setSlideRating(index, item.verdict);
       if (reviewMode) {
@@ -1283,7 +1338,7 @@
     ensureNextRoundPrefetch();
   }
 
-  async function onVote(index, vote) {
+  async function onVote(index, vote, sourceOverride) {
     if (reviewMode) { showToast('历史回看只读，不能改票'); return; }
     if (!started || !items[index]) return;
     const existingVerdict = items[index].verdict;
@@ -1296,7 +1351,7 @@
       const payload = {
         bvid: items[index].bvid,
         verdict: vote,
-        source: vote === 1 ? 'button_like' : 'button_dislike',
+        source: sourceOverride || (vote === 1 ? 'button_like' : 'button_dislike'),
       };
       const watchedSec = watchedSecFor(items[index]);
       if (watchedSec !== null) payload.watchedSec = watchedSec;
@@ -1309,7 +1364,8 @@
       setSlideRating(index, vote);
       applyState(s);
       if (s.round && s.round.number === oldRoundNumber && !s.round.isComplete && index + 1 < s.round.items.length) {
-        showToast(vote === 1 ? '已喜欢 · 滑回上一条可改票' : '已不喜欢 · 滑回上一条可改票');
+        showToast(sourceOverride === 'immersive_timeout' ? '没点喜欢 · 记为不喜欢，下一条'
+          : (vote === 1 ? '已喜欢 · 滑回上一条可改票' : '已不喜欢 · 滑回上一条可改票'));
         goToSlide(index + 1);
       }
     } catch (e) {
@@ -1951,6 +2007,8 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
       maxDurationMinutes: Number(document.getElementById('setDuration').value || 20),
       explorationMode: document.getElementById('setMode').value,
       enableWebSearch: document.getElementById('setWeb').checked,
+      immersiveMode: document.getElementById('setImmersive').checked,
+      immersiveChosen: true,
       extraPreferenceNote: document.getElementById('setExtra').value.trim(),
       avoidTopics: document.getElementById('setAvoid').value.trim(),
     };
@@ -1966,6 +2024,8 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
       document.getElementById('setDuration').value = (s.maxDurationMinutes === undefined || s.maxDurationMinutes === null) ? 20 : s.maxDurationMinutes;
       document.getElementById('setMode').value = s.explorationMode || 'balanced';
       document.getElementById('setWeb').checked = s.enableWebSearch !== false;
+      document.getElementById('setImmersive').checked = s.immersiveMode === true;
+      setImmersive(s.immersiveMode === true);
       document.getElementById('setExtra').value = s.extraPreferenceNote || '';
       document.getElementById('setAvoid').value = s.avoidTopics || '';
       settingsStatus((s.apiKey && s.apiBaseUrl && s.model) ? '当前模型：' + s.model : '未配置 API', '');
@@ -1980,7 +2040,12 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
     setSettingsBusy(true);
     settingsStatus('保存中…', '');
     try {
-      await api('/api/settings', { method: 'POST', body: JSON.stringify(collectSettings()) });
+      const r = await api('/api/settings', { method: 'POST', body: JSON.stringify(collectSettings()) });
+      if (r && r.settings) {
+        const on = r.settings.immersiveMode === true;
+        setImmersive(on);
+        document.getElementById('setImmersive').checked = on;
+      }
       if (announce !== false) settingsStatus('已保存', 'ok');
       return true;
     } catch (e) {
@@ -2239,6 +2304,22 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
     danmuClockBaseMs = ms;
     danmuClockBaseWall = performance.now();
     danmuClockRunning = true;
+    if (immersiveMode && !reviewMode && activeDurationSec > 0 &&
+        ms >= activeDurationSec * 1000 - 50) {
+      onNativeVideoEnded(nativePlayingBvid);
+    }
+  }
+
+  function onNativeVideoEnded(bvid) {
+    if (!immersiveMode || reviewMode || !started) return;
+    if (bvid && nativePlayingBvid && String(bvid) !== nativePlayingBvid) return;
+    if (activeIndex < 0 || activeIndex >= items.length) return;
+    const item = items[activeIndex];
+    const slide = slideAt(activeIndex);
+    if (!item || !slide) return;
+    if (item.verdict === 0 || item.verdict === 1) return;
+    if (slide.dataset.sending === '1') return;
+    onVote(activeIndex, 0, 'immersive_timeout');
   }
 
   function danmakuFrame() {
@@ -2279,11 +2360,13 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
   window.addEventListener('pointercancel', onGesturePointerCancel);
 
   window.onAndroidBack = function () {
+    const modeChooser = document.getElementById('modeChooser');
+    if (modeChooser && !modeChooser.classList.contains('hidden')) return true;
     if (commentsOpen) { closeComments(); return true; }
     if (sheetOpen) { closeSheet(); return true; }
     if (landscapeMode) { exitLandscapeVideo(); return true; }
     if (reviewMode) { exitRoundReview(); return true; }
-    if (immersiveMode) { setImmersive(false); return true; }
+    if (immersiveMode) { exitImmersive(); return true; }
     return false;
   };
   window.__onNativeVideoEvent = function (event, message) {
@@ -2298,6 +2381,8 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
       onNativePlaying(message === '1');
     } else if (event === 'videoSize') {
       onNativeVideoSize(message);
+    } else if (event === 'ended') {
+      onNativeVideoEnded(message);
     } else if (event === 'fallback') {
       document.documentElement.classList.remove('video-ready');
       showToast(message || '已切换到兼容画质');
@@ -2325,6 +2410,11 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
   }
   let planAccepted = false;
   let rejoinPending = false;
+  function initModeChooserUI() {
+    document.querySelectorAll('#modeChooser .mode-choice').forEach((b) => {
+      b.addEventListener('click', () => chooseViewMode(b.dataset.mode || 'standard'));
+    });
+  }
   function initExperimentConsentUI() {
     const agree = document.getElementById('consentAgree');
     const optIn = document.getElementById('consentOptIn');
@@ -2368,6 +2458,7 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
         else if (wants) showToast('已加入 Agent 改进计划');
         refresh();
         refreshExperimentSettingUI();
+        loadViewModeSetting();
       } catch (e) {
         err.textContent = (e && e.message) ? e.message : '保存失败，请重试';
         proceed.disabled = false;
@@ -2452,5 +2543,7 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
     updateImmersiveControls();
     refresh();
     initExperimentConsentUI();
+    initModeChooserUI();
+    loadViewModeSetting();
   }
 })();

@@ -147,6 +147,9 @@ public class MainActivity extends Activity {
                     Log.i(TAG, "videoReady bvid=" + currentBvid);
                     notifyJs("ready", currentBvid);
                 }
+                if (state == Player.STATE_ENDED) {
+                    notifyJs("ended", currentBvid == null ? "" : currentBvid);
+                }
             }
             @Override public void onIsPlayingChanged(boolean isPlaying) {
                 notifyJs("playing", isPlaying ? "1" : "0");

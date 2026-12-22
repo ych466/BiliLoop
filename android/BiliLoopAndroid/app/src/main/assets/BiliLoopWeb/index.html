@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#FFF8FA">
   <title>BiliLoop</title>
 <link rel="icon" href="/brand-icon.png" type="image/png">
-  <link rel="stylesheet" href="/style.css?v=32">
+  <link rel="stylesheet" href="/style.css?v=33">
 </head>
 <body>
   <div id="app">
@@ -84,6 +84,35 @@
       </div>
     </div>
 
+    <div id="modeChooser" class="overlay mode-chooser hidden" role="dialog" aria-modal="true" aria-labelledby="modeChooserTitle">
+      <div class="mode-chooser-card">
+        <div class="mode-kicker">首次使用 · 浏览模式</div>
+        <h2 id="modeChooserTitle">你想怎么刷？</h2>
+        <p class="mode-chooser-sub">先选一个开始。之后随时可在「我的 → 设置 → 沉浸模式」切换。</p>
+        <div class="mode-choice-grid">
+          <button class="mode-choice" data-mode="standard" type="button">
+            <div class="mode-mock mode-mock-standard" aria-hidden="true">
+              <div class="mock-video">▶</div>
+              <div class="mock-duo"><span class="mock-like">♥</span><span class="mock-dislike">✕</span></div>
+            </div>
+            <div class="mode-choice-name">标准模式</div>
+            <p class="mode-choice-desc">喜欢 / 不喜欢两个按钮，可以看推荐理由、改票和横屏。</p>
+            <span class="mode-choice-cta">选标准模式</span>
+          </button>
+          <button class="mode-choice" data-mode="immersive" type="button">
+            <div class="mode-mock mode-mock-immersive" aria-hidden="true">
+              <span class="mock-immersive-like">♥</span>
+              <span class="mock-immersive-note">点 ♥ = 喜欢并下一条</span>
+            </div>
+            <div class="mode-choice-name">沉浸模式</div>
+            <p class="mode-choice-desc">只有一个「喜欢」按钮：点击 = 喜欢并自动下一条；视频播放完还没点 = 记不喜欢并自动下一条。上滑跳过也算不喜欢。</p>
+            <span class="mode-choice-cta">选沉浸模式</span>
+          </button>
+        </div>
+        <div id="modeChooserStatus" class="mode-chooser-status" role="status"></div>
+      </div>
+    </div>
+
     <div id="loading" class="overlay loading hidden" role="status" aria-live="polite">
       <div class="loading-inner">
         <img class="loading-cute" src="/elaina-anime-chibi.png" alt="" width="92" height="92">
@@ -137,6 +166,10 @@
               </div>
             </div>
             <label class="check-row"><input id="setWeb" type="checkbox"><span>允许联网搜索</span></label>
+            <div class="immersive-setting-card">
+              <label class="check-row"><input id="setImmersive" type="checkbox"><span>沉浸模式（单按钮）</span></label>
+              <p class="panel-note">开启后视频铺满全屏，只保留一个「喜欢」按钮：<b>点击 = 喜欢并自动下一条；一条视频播放完还没点 = 记为不喜欢并自动下一条。</b>上滑跳过也算不喜欢。随时可在这里关闭，关闭后恢复喜欢/不喜欢两个按钮。</p>
+            </div>
             <label class="field-label" for="setExtra">额外口味说明（可选）</label>
             <textarea id="setExtra" class="field textarea" rows="3" placeholder="例如：周末想轻松一点"></textarea>
             <label class="field-label" for="setAvoid">排除题材 / UP</label>
@@ -214,7 +247,7 @@
           <button class="danmu-toggle active" type="button" aria-pressed="true" title="显示/隐藏弹幕">弹</button>
           <div class="progress"><span class="round-label"></span><span class="count-label"></span></div>
           <button class="review-prev-btn hidden" type="button" title="回看上一轮" aria-label="回看上一轮">上轮</button>
-          <button class="immersive-toggle" type="button" aria-label="沉浸模式" aria-pressed="false">沉浸</button>
+          <button class="immersive-exit hidden" type="button" aria-label="退出沉浸模式">退出沉浸</button>
           <button class="me-btn" type="button">我的</button>
         </div>
       </header>
@@ -259,6 +292,6 @@
     </section>
   </template>
 
-<script src="/app.js?v=28" defer></script>
+<script src="/app.js?v=29" defer></script>
 </body>
 </html>
