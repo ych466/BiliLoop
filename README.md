@@ -6,11 +6,11 @@
 
 欢迎关注：[https://space.bilibili.com/74110886?spm_id_from=333.1365.0.0](https://space.bilibili.com/74110886?spm_id_from=333.1365.0.0)
 
-**当前源码版本：v1.19.1（versionCode 43）** · Android 8.0+ · 推荐逻辑与记忆都在手机本地运行 · 非官方开源项目，与哔哩哔哩官方无关联。
+**当前源码版本：v1.19.2（versionCode 44）** · Android 8.0+ · 推荐逻辑与记忆都在手机本地运行 · 非官方开源项目，与哔哩哔哩官方无关联。
 
 <p>
-  <img src="docs/screenshots/android-phone-v1191-gate.png" width="330" alt="BiliLoop 1.19.1 开始页">
-  <img src="docs/screenshots/android-phone-v1191-feed.jpg" width="330" alt="BiliLoop 1.19.1 Feed">
+  <img src="docs/screenshots/android-phone-v1192-gate.png" width="330" alt="BiliLoop 1.19.2 极简开始页">
+  <img src="docs/screenshots/android-phone-v1192-feed.png" width="330" alt="BiliLoop 1.19.2 Feed">
 </p>
 
 ## 使用方法
@@ -175,7 +175,7 @@ Prompt 和策略改了一点点，到底有没有让推荐更好？只看自己�
 
 - **`between_user`（在线 A/B）**：用户 enroll 时按稳定 HMAC 分桶分到一个 arm；先分组后生成，避免把同一用户的偏好混在两个策略里。目前服务端/客户端实现的是这条路径，策略分发和指标上报都已接入客户端。
 - **已部署的实验**：`exp_20261222-115143_ecf99d`（名称 `Base v2`），目前是**单臂基线**：`base-v2` v1，`explorationMode=balanced`，100% eligible opt-in 用户。它的作用是先建立基线并走通 enroll → sync → 应用 → exposure/round 链路；**单臂不代表已经能得出 A/B 胜负**。真正有对照的多臂实验要由管理员在控制面里创建策略版本和 arms。
-- **`local_crossover`（作者本地盲测）**：设计上是在同一台手机、同一时间点，用本地快照在策略 A、B 之间回滚切换并盲测；服务端已有接口与计划对象，但 **Android 客户端尚未实现本地 snapshot/restore 和 crossover UI**，当前 1.19.1 不会走这条路径。
+- **`local_crossover`（作者本地盲测）**：设计上是在同一台手机、同一时间点，用本地快照在策略 A、B 之间回滚切换并盲测；服务端已有接口与计划对象，但 **Android 客户端尚未实现本地 snapshot/restore 和 crossover UI**，当前 1.19.2 不会走这条路径。
 
 ### 上报边界
 

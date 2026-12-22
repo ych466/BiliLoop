@@ -606,29 +606,37 @@
     stopPolling();
     loading.classList.add('hidden');
     gate.classList.remove('hidden');
+    gate.classList.add('gate-fatal');
     gateTitle.textContent = '连接已失效';
     gateText.textContent = text;
+    gateText.classList.remove('hidden');
     gateHint.textContent = '请重新打开 BiliLoop。';
+    gateHint.classList.remove('hidden');
     startBtn.classList.add('hidden');
     gateSettingsBtn.classList.add('hidden');
   }
 
   function showGateReady() {
     gate.classList.remove('hidden');
-    gateTitle.textContent = '一条一条刷。';
-    gateText.innerHTML = '自动播放 · 喜欢 / 不喜欢';
-    gateHint.textContent = '开始后自动播放，可暂停或跳过';
+    gate.classList.remove('gate-fatal');
+    gateTitle.textContent = '今天想看点什么？';
+    gateText.textContent = '';
+    gateHint.textContent = '';
+    gateText.classList.add('hidden');
+    gateHint.classList.add('hidden');
     startBtn.classList.remove('hidden');
     startBtn.textContent = '开始刷';
-    gateSettingsBtn.classList.remove('hidden');
-    gateSettingsBtn.textContent = '设置';
+    gateSettingsBtn.classList.add('hidden');
   }
 
   function showGateMissingConfig() {
     gate.classList.remove('hidden');
+    gate.classList.remove('gate-fatal');
     gateTitle.textContent = '未配置模型';
     gateText.textContent = '配置 OpenAI 兼容 API 后即可开始推荐。';
-    gateHint.textContent = '未登录也可使用；登录后可提升清晰度。';
+    gateText.classList.remove('hidden');
+    gateHint.textContent = '';
+    gateHint.classList.add('hidden');
     startBtn.classList.remove('hidden');
     startBtn.textContent = '重试';
     gateSettingsBtn.classList.remove('hidden');

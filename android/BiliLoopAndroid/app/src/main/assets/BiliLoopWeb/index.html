@@ -6,27 +6,24 @@
 <meta name="theme-color" content="#FFF8FA">
   <title>BiliLoop</title>
 <link rel="icon" href="/brand-icon.png" type="image/png">
-  <link rel="stylesheet" href="/style.css?v=27">
+  <link rel="stylesheet" href="/style.css?v=28">
 </head>
 <body>
   <div id="app">
     <div id="feed" class="feed" aria-label="BiliLoop 推荐流"></div>
     <div id="danmakuLayer" class="danmaku-layer" aria-hidden="true"></div>
 
-    <div id="gate" class="overlay gate">
+    <div id="gate" class="overlay gate gate-minimal">
       <div class="gate-inner">
-        <div class="gate-cute" aria-hidden="true">
-          <img class="gate-cute-avatar" src="/elaina-avatar.png" alt="" width="64" height="64">
-          <span class="gate-cute-bubble">今天想看点什么？</span>
+        <div class="gate-brand" aria-label="BiliLoop">
+          <img class="gate-brand-icon" src="/brand-icon.png" alt="" width="40" height="40">
+          <span>BiliLoop</span>
         </div>
-        <div class="gate-kicker">为你的口味，找到下一段好看</div>
-        <div class="brand-big"><span class="brand-dot"></span>BiliLoop</div>
-        <h1 id="gateTitle">一条一条刷。</h1>
-        <p id="gateText">自动播放 · 喜欢 / 不喜欢</p>
-        <button id="startBtn" class="primaryBtn" type="button">开始刷</button>
-        <p id="gateHint" class="tiny">开始后自动播放，可暂停或跳过</p>
-        <button id="gateSettingsBtn" class="ghostBtn gate-settings" type="button">设置</button>
-        <div class="gate-credit">本地运行 · 数据仅存本机</div>
+        <h1 id="gateTitle">今天想看点什么？</h1>
+        <button id="startBtn" class="primaryBtn gate-start" type="button">开始刷</button>
+        <p id="gateText" class="gate-message hidden"></p>
+        <p id="gateHint" class="tiny gate-hint hidden"></p>
+        <button id="gateSettingsBtn" class="ghostBtn gate-settings hidden" type="button">去设置</button>
       </div>
     </div>
 
@@ -236,6 +233,6 @@
     </section>
   </template>
 
-  <script src="/app.js?v=24" defer></script>
+<script src="/app.js?v=25" defer></script>
 </body>
 </html>
