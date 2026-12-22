@@ -6,6 +6,7 @@ import android.app.AlertDialog;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
+import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
@@ -49,7 +50,11 @@ import androidx.media3.ui.PlayerView;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -74,6 +79,10 @@ public class MainActivity extends Activity {
     private volatile CacheWriter preloadVideoWriter = null;
     private volatile CacheWriter preloadAudioWriter = null;
     private String preloadKey = "";
+    private static final int REQUEST_CONTEXT_EXPORT = 7301;
+    private static final int REQUEST_CONTEXT_IMPORT = 7302;
+    private static final int MAX_CONTEXT_BYTES = 16 * 1024 * 1024;
+    private String pendingContextExport = null;
     private static final long PRELOAD_VIDEO_BYTES = 2_500_000L;
     private static final long PRELOAD_AUDIO_BYTES = 600_000L;
     private long playSeq = 0;
@@ -302,6 +311,61 @@ public class MainActivity extends Activity {
             if (player.getPlaybackState() != Player.STATE_IDLE && player.getPlaybackState() != Player.STATE_ENDED)
                 player.setPlayWhenReady(true);
         }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_CONTEXT_EXPORT) {
+            String content = pendingContextExport;
+            pendingContextExport = null;
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                notifyContextResult(false, "已取消导出。");
+                return;
+            }
+            try (OutputStream out = getContentResolver().openOutputStream(data.getData(), "wt")) {
+                if (out == null) throw new java.io.IOException("无法打开导出文件");
+                out.write((content == null ? "" : content).getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                notifyContextResult(true, "上下文已导出到所选文件。");
+            } catch (Exception e) {
+                Log.w(TAG, "context export failed", e);
+                notifyContextResult(false, "导出失败：" + (e.getMessage() == null ? e.toString() : e.getMessage()));
+            }
+            return;
+        }
+        if (requestCode == REQUEST_CONTEXT_IMPORT) {
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                notifyContextResult(false, "已取消导入。");
+                return;
+            }
+            try (InputStream in = getContentResolver().openInputStream(data.getData())) {
+                if (in == null) throw new java.io.IOException("无法打开所选文件");
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n, total = 0;
+                while ((n = in.read(buf)) > 0) {
+                    total += n;
+                    if (total > MAX_CONTEXT_BYTES) throw new java.io.IOException("上下文文件过大（上限 16MB）");
+                    bytes.write(buf, 0, n);
+                }
+                String text = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
+                if (webView == null) return;
+                webView.evaluateJavascript("window.onContextImportText && window.onContextImportText(" +
+                        JSONObject.quote(text) + ")", null);
+            } catch (Exception e) {
+                Log.w(TAG, "context import read failed", e);
+                notifyContextResult(false, "读取失败：" + (e.getMessage() == null ? e.toString() : e.getMessage()));
+            }
+        }
+    }
+
+    private void notifyContextResult(boolean ok, String message) {
+        if (webView == null) return;
+        try {
+            webView.evaluateJavascript("window.onContextTransferResult && window.onContextTransferResult(" +
+                    (ok ? "true" : "false") + "," + JSONObject.quote(message == null ? "" : message) + ")", null);
+        } catch (Exception ignored) {}
     }
 
     @Override
@@ -623,6 +687,51 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void stopVideo() { stopNative(); }
+
+        @JavascriptInterface
+        public void exportContextFile(String filename, String content) {
+            runOnUiThread(() -> {
+                if (content == null || content.isEmpty()) {
+                    notifyContextResult(false, "没有可导出的上下文。");
+                    return;
+                }
+                if (content.getBytes(StandardCharsets.UTF_8).length > MAX_CONTEXT_BYTES) {
+                    notifyContextResult(false, "上下文过大（上限 16MB）。");
+                    return;
+                }
+                String safe = filename == null ? "" : filename.trim().replaceAll("[^A-Za-z0-9._-]", "_");
+                if (safe.isEmpty()) safe = "BiliLoop-context.json";
+                if (!safe.toLowerCase(java.util.Locale.ROOT).endsWith(".json")) safe += ".json";
+                pendingContextExport = content;
+                Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("application/json");
+                intent.putExtra(Intent.EXTRA_TITLE, safe);
+                try {
+                    startActivityForResult(intent, REQUEST_CONTEXT_EXPORT);
+                } catch (Exception e) {
+                    pendingContextExport = null;
+                    notifyContextResult(false, "无法打开保存界面：" + e.getMessage());
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void importContextFile() {
+            runOnUiThread(() -> {
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                        "application/json", "text/plain", "application/octet-stream"
+                });
+                try {
+                    startActivityForResult(intent, REQUEST_CONTEXT_IMPORT);
+                } catch (Exception e) {
+                    notifyContextResult(false, "无法打开文件选择器：" + e.getMessage());
+                }
+            });
+        }
     }
 
     private static long parseLong(String s) {

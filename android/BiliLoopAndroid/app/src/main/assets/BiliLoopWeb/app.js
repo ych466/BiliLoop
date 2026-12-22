@@ -88,6 +88,9 @@
   let commentsOpen = false;
   let commentFetchSeq = 0;
   let settingsBusy = false;
+  let contextTransferBusy = false;
+  let contextExportName = '';
+  let contextTransferKind = '';
   let undoInFlight = false;
   let danmakuItems = [];
   let danmakuFetchSeq = 0;
@@ -1667,6 +1670,125 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
     if (b) b.disabled = busy;
   }
 
+  function setContextStatus(text, cls) {
+    const node = document.getElementById('contextTransferStatus');
+    if (!node) return;
+    node.className = 'panel-status' + (cls ? ' ' + cls : '');
+    node.textContent = text || '';
+  }
+
+  function setContextBusy(busy) {
+    contextTransferBusy = !!busy;
+    for (const id of ['exportContextBtn', 'importContextBtn']) {
+      const b = document.getElementById(id);
+      if (b) b.disabled = !!busy;
+    }
+  }
+
+  function contextFileStamp() {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes());
+  }
+
+  async function exportPreferenceContext() {
+    if (contextTransferBusy) return;
+    setContextBusy(true);
+    setContextStatus('正在整理偏好上下文…', '');
+    try {
+      const bundle = await api('/api/context/export');
+      if (!bundle || bundle.format !== 'bililoop.context') throw new Error('导出内容格式不正确');
+      const filename = 'BiliLoop-context-' + contextFileStamp() + '.json';
+      contextExportName = filename;
+      const text = JSON.stringify(bundle, null, 2);
+      if (isNative && typeof window.BiliApp.exportContextFile === 'function') {
+        contextTransferKind = 'export';
+        window.BiliApp.exportContextFile(filename, text);
+        return;
+      }
+      const blob = new Blob([text], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = filename;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setContextBusy(false);
+      const sm = bundle.summary || {};
+      setContextStatus('已生成 ' + filename + '：' + (sm.rounds || 0) + ' 轮历史 · ' + (sm.beliefs || 0) + ' 条信念。', 'ok');
+      showToast('偏好上下文已导出');
+    } catch (e) {
+      setContextBusy(false);
+      setContextStatus('导出失败：' + (e.message || e), 'err');
+    }
+  }
+
+  async function receiveContextText(text) {
+    setContextBusy(true);
+    try {
+      if (!text || !text.trim()) throw new Error('文件是空的。');
+      let bundle;
+      try {
+        bundle = JSON.parse(text.replace(/^\uFEFF/, ''));
+      } catch (_) {
+        throw new Error('文件不是有效的 JSON。');
+      }
+      if (!bundle || bundle.format !== 'bililoop.context') throw new Error('这不是 BiliLoop 的偏好上下文文件。');
+      setContextStatus('正在校验上下文…', '');
+      const preview = await api('/api/context/preview', { method: 'POST', body: JSON.stringify(bundle) });
+      const sm = preview.summary || {};
+      const message = '将用这份上下文替换本机的偏好、证据账本和已完成的历史。\n\n' +
+        '将导入：' + (sm.rounds || 0) + ' 轮历史 · ' + (sm.ratings || 0) + ' 条评价 · ' +
+        (sm.beliefs || 0) + ' 条信念 · ' + (sm.openQuestions || 0) + ' 个待解问题\n\n' +
+        '本机当前轮、待看队列和撤销记录会清除；模型 API、B 站登录、其他设置和实验身份不变。\n\n继续导入吗？';
+      if (!window.confirm(message)) {
+        setContextBusy(false);
+        setContextStatus('已取消导入。', '');
+        return;
+      }
+      setContextStatus('正在导入上下文…', '');
+      const result = await api('/api/context/import', { method: 'POST', body: JSON.stringify(bundle) });
+      const rs = result.summary || {};
+      setContextBusy(false);
+      setContextStatus('已导入 ' + (rs.rounds || 0) + ' 轮历史 · ' + (rs.beliefs || 0) + ' 条信念，正在回到开始页。', 'ok');
+      showToast('偏好上下文已导入');
+      try { sessionStorage.setItem('bliContextFlash', '已导入 ' + (rs.rounds || 0) + ' 轮历史，按你的偏好继续刷。'); } catch (_) {}
+      if (isNative) { try { window.BiliApp.stopVideo(); } catch (_) {} }
+      setTimeout(() => { window.location.reload(); }, 500);
+    } catch (e) {
+      setContextBusy(false);
+      setContextStatus('导入失败：' + (e.message || e), 'err');
+    }
+  }
+
+  async function importPreferenceContext() {
+    if (contextTransferBusy) return;
+    setContextBusy(true);
+    setContextStatus('请选择 BiliLoop 上下文 JSON 文件…', '');
+    contextTransferKind = 'import';
+    if (isNative && typeof window.BiliApp.importContextFile === 'function') {
+      window.BiliApp.importContextFile();
+      return;
+    }
+    const input = document.getElementById('contextImportFile');
+    if (input) { input.value = ''; input.click(); }
+  }
+
+  window.onContextTransferResult = function (ok, message) {
+    setContextBusy(false);
+    const cancelled = String(message || '').indexOf('取消') >= 0;
+    if (ok && contextTransferKind === 'export') {
+      setContextStatus('已导出：' + contextExportName + '。只在本机保存，请自行妥善保管。', 'ok');
+      showToast('偏好上下文已导出');
+    } else {
+      setContextStatus(message || (ok ? '完成。' : '操作失败。'), ok ? 'ok' : (cancelled ? '' : 'err'));
+      if (ok) showToast(message || '偏好上下文已导出');
+    }
+    contextTransferKind = '';
+  };
+  window.onContextImportText = function (text) {
+    receiveContextText(text);
+  };
+
   function collectSettings() {
     return {
       apiBaseUrl: document.getElementById('setBase').value.trim(),
@@ -1839,6 +1961,27 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
       closeSheet();
       refresh();
     } catch (e) { settingsStatus('重置失败：' + e.message, 'err'); }
+  });
+  document.getElementById('exportContextBtn').addEventListener('click', exportPreferenceContext);
+  document.getElementById('importContextBtn').addEventListener('click', importPreferenceContext);
+  document.getElementById('contextImportFile').addEventListener('change', async (ev) => {
+    const input = ev.target;
+    const file = input.files && input.files[0];
+    if (!file) { setContextBusy(false); return; }
+    try {
+      const text = await new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result || ''));
+        r.onerror = () => reject(new Error('读取文件失败'));
+        r.readAsText(file);
+      });
+      await receiveContextText(text);
+    } catch (e) {
+      setContextBusy(false);
+      setContextStatus('读取失败：' + (e.message || e), 'err');
+    } finally {
+      input.value = '';
+    }
   });
 
   function clearDanmakuNodes() {
@@ -2140,6 +2283,13 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
     }
   }
 
+  try {
+    const flash = sessionStorage.getItem('bliContextFlash');
+    if (flash) {
+      sessionStorage.removeItem('bliContextFlash');
+      setTimeout(() => showToast(flash), 500);
+    }
+  } catch (_) {}
   if (!token) {
     showFatalGate('页面加载失败，请重启应用。');
   } else {

@@ -29,6 +29,7 @@ import java.util.concurrent.Executors;
  */
 final class LocalHttpServer {
     private static final String TAG = "BiliLoopServer";
+    private static final int MAX_REQUEST_BYTES = 16 * 1024 * 1024;
     private final AssetManager assets;
     private final LoopEngine engine;
     private final ExperimentManager experiment;
@@ -101,7 +102,11 @@ final class LocalHttpServer {
             int length = 0;
             try { length = Integer.parseInt(headers.getOrDefault("content-length", "0")); }
             catch (Exception ignored) {}
-            byte[] body = new byte[Math.max(0, Math.min(length, 1024 * 1024))];
+            if (length > MAX_REQUEST_BYTES) {
+                sendJson(s, 413, error("请求体过大（上限 16MB）"));
+                return;
+            }
+            byte[] body = new byte[Math.max(0, length)];
             int read = 0;
             while (read < body.length) {
                 int n = in.read(body, read, body.length - read);
@@ -210,6 +215,18 @@ final class LocalHttpServer {
                 out.put("ok", true);
                 out.put("memory", engine.clearMemory());
                 return out.toString();
+            }
+            case "/api/context/export": {
+                if (!"GET".equals(method)) throw new IllegalArgumentException("只支持 GET");
+                return engine.exportContextBundle().toString();
+            }
+            case "/api/context/preview": {
+                if (!"POST".equals(method)) throw new IllegalArgumentException("只支持 POST");
+                return engine.previewContextImport(input).toString();
+            }
+            case "/api/context/import": {
+                if (!"POST".equals(method)) throw new IllegalArgumentException("只支持 POST");
+                return engine.importContextBundle(input).toString();
             }
             case "/api/reset": {
                 if (!"POST".equals(method)) throw new IllegalArgumentException("只支持 POST");
@@ -327,7 +344,7 @@ final class LocalHttpServer {
     private static void sendText(Socket socket, int status, String type, String body) throws IOException {
         byte[] data = body.getBytes(StandardCharsets.UTF_8);
         OutputStream os = socket.getOutputStream();
-        String reason = status == 200 ? "OK" : status == 400 ? "Bad Request" : status == 401 ? "Unauthorized" : status == 404 ? "Not Found" : "Error";
+        String reason = status == 200 ? "OK" : status == 400 ? "Bad Request" : status == 401 ? "Unauthorized" : status == 404 ? "Not Found" : status == 413 ? "Payload Too Large" : "Error";
         String header = "HTTP/1.1 " + status + " " + reason + "\r\nContent-Type: " + type +
                 "\r\nContent-Length: " + data.length + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
         os.write(header.getBytes(StandardCharsets.UTF_8));

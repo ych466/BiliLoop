@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.TimeZone;
@@ -452,6 +453,197 @@ public class LoopEngine {
             saveLocked();
             ledger("experiment_reset", new JSONObject());
             return getUiStateLocked();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Portable preference context: memory + taste ledger + completed rounds
+    // ------------------------------------------------------------------
+
+    private static final String CONTEXT_FORMAT = "bililoop.context";
+    private static final int CONTEXT_VERSION = 1;
+
+    private static String contextTimestamp() {
+        SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", Locale.ROOT);
+        fmt.setTimeZone(TimeZone.getDefault());
+        return fmt.format(new Date());
+    }
+
+    /** Build a phone-to-phone export. Secrets, login, in-progress queue and experiment IDs never enter it. */
+    public JSONObject exportContextBundle() throws Exception {
+        synchronized (lock) {
+            JSONObject payload = new JSONObject();
+            JSONObject memory = state.optJSONObject("memory");
+            payload.put("memory", memory == null ? defaultMemory() : JsonUtil.copy(memory));
+            JSONObject taste = state.optJSONObject("taste");
+            if (taste != null) payload.put("taste", JsonUtil.copy(taste));
+            JSONArray completed = new JSONArray();
+            JSONArray all = state.optJSONArray("rounds");
+            if (all != null) for (int i = 0; i < all.length(); i++) {
+                JSONObject r = all.optJSONObject(i);
+                if (r != null && "submitted".equals(r.optString("status", "")) && roundComplete(r))
+                    completed.put(JsonUtil.copy(r));
+            }
+            payload.put("rounds", completed);
+            JSONObject settings = state.optJSONObject("settings");
+            JSONObject prefs = new JSONObject();
+            prefs.put("extraPreferenceNote", settings == null ? "" : settings.optString("extraPreferenceNote", ""));
+            prefs.put("avoidTopics", settings == null ? "" : settings.optString("avoidTopics", ""));
+            payload.put("preferences", prefs);
+            JSONObject out = new JSONObject();
+            out.put("format", CONTEXT_FORMAT);
+            out.put("version", CONTEXT_VERSION);
+            out.put("exportedAt", contextTimestamp());
+            out.put("payload", payload);
+            out.put("summary", contextSummary(payload));
+            return out;
+        }
+    }
+
+    private static JSONObject contextSummary(JSONObject payload) throws Exception {
+        int ratings = 0, likes = 0;
+        JSONArray rounds = payload.optJSONArray("rounds");
+        if (rounds != null) for (int i = 0; i < rounds.length(); i++) {
+            JSONObject r = rounds.optJSONObject(i);
+            JSONArray items = r == null ? null : r.optJSONArray("items");
+            if (items == null) continue;
+            for (int j = 0; j < items.length(); j++) {
+                JSONObject it = items.optJSONObject(j);
+                if (it != null && it.opt("verdict") instanceof Number) {
+                    ratings++;
+                    if (it.optInt("verdict", -1) == 1) likes++;
+                }
+            }
+        }
+        JSONObject taste = payload.optJSONObject("taste");
+        JSONArray beliefs = taste == null ? null : taste.optJSONArray("beliefs");
+        JSONObject memory = payload.optJSONObject("memory");
+        JSONArray questions = memory == null ? null : memory.optJSONArray("openQuestions");
+        JSONObject prefs = payload.optJSONObject("preferences");
+        JSONObject out = new JSONObject();
+        out.put("rounds", rounds == null ? 0 : rounds.length());
+        out.put("ratings", ratings);
+        out.put("likes", likes);
+        out.put("beliefs", beliefs == null ? 0 : beliefs.length());
+        out.put("openQuestions", questions == null ? 0 : questions.length());
+        out.put("hasPreferenceNote", prefs != null && !prefs.optString("extraPreferenceNote", "").trim().isEmpty());
+        out.put("hasAvoidTopics", prefs != null && !prefs.optString("avoidTopics", "").trim().isEmpty());
+        return out;
+    }
+
+    /** Validate and describe an import without changing anything. */
+    public JSONObject previewContextImport(JSONObject bundle) throws Exception {
+        JSONObject payload = validatedContextPayload(bundle);
+        JSONObject out = new JSONObject();
+        out.put("ok", true);
+        out.put("summary", contextSummary(payload));
+        out.put("exportedAt", bundle.optString("exportedAt", ""));
+        return out;
+    }
+
+    private static JSONObject validatedContextPayload(JSONObject bundle) throws Exception {
+        if (bundle == null) throw new IllegalArgumentException("没有读取到上下文文件。");
+        if (!CONTEXT_FORMAT.equals(bundle.optString("format", "")))
+            throw new IllegalArgumentException("这不是 BiliLoop 的偏好上下文文件（format 不匹配）。");
+        int version = bundle.optInt("version", 0);
+        if (version != CONTEXT_VERSION)
+            throw new IllegalArgumentException("不支持的上下文版本：" + version + "（当前支持 " + CONTEXT_VERSION + "）。");
+        JSONObject payload = bundle.optJSONObject("payload");
+        if (payload == null) throw new IllegalArgumentException("上下文文件缺少 payload。");
+        if (payload.optJSONObject("memory") == null) throw new IllegalArgumentException("上下文文件缺少 memory。");
+        JSONArray rounds = payload.optJSONArray("rounds");
+        if (rounds == null) throw new IllegalArgumentException("上下文文件缺少 rounds。");
+        if (rounds.length() > 5000) throw new IllegalArgumentException("上下文历史轮次过多（上限 5000 轮）。");
+        HashSet<Integer> seen = new HashSet<>();
+        for (int i = 0; i < rounds.length(); i++) {
+            JSONObject r = rounds.optJSONObject(i);
+            if (r == null) throw new IllegalArgumentException("上下文第 " + (i + 1) + " 轮格式错误。");
+            int number = r.optInt("number", 0);
+            if (number <= 0 || !seen.add(number))
+                throw new IllegalArgumentException("上下文轮次编号无效或重复：" + number);
+            if (!"submitted".equals(r.optString("status", "")) || !roundComplete(r))
+                throw new IllegalArgumentException("上下文第 " + number + " 轮不是已完整提交的历史轮次。");
+            JSONArray items = r.optJSONArray("items");
+            if (items == null || items.length() > 50)
+                throw new IllegalArgumentException("上下文第 " + number + " 轮条目数量异常。");
+            for (int j = 0; j < items.length(); j++) {
+                JSONObject it = items.optJSONObject(j);
+                if (it == null) throw new IllegalArgumentException("上下文第 " + number + " 轮存在无效视频条目。");
+                Object verdict = it.opt("verdict");
+                if (!(verdict instanceof Number)) throw new IllegalArgumentException("上下文存在未评价条目。");
+                int v = ((Number) verdict).intValue();
+                if (v != 0 && v != 1) throw new IllegalArgumentException("上下文存在非法 verdict。");
+            }
+        }
+        JSONObject memory = payload.optJSONObject("memory");
+        for (String k : new String[]{"traits", "openQuestions", "searchTips", "nextQueries"}) {
+            if (memory.has(k) && !(memory.opt(k) instanceof JSONArray))
+                throw new IllegalArgumentException("上下文的 memory." + k + " 格式错误。");
+        }
+        JSONObject taste = payload.optJSONObject("taste");
+        if (taste != null && taste.optJSONArray("beliefs") == null)
+            throw new IllegalArgumentException("上下文的 taste 缺少 beliefs。");
+        JSONObject prefs = payload.optJSONObject("preferences");
+        if (prefs != null) {
+            for (String k : new String[]{"extraPreferenceNote", "avoidTopics"}) {
+                Object v = prefs.opt(k);
+                if (v != null && !v.equals(JSONObject.NULL) && !(v instanceof String))
+                    throw new IllegalArgumentException("上下文的 preferences." + k + " 格式错误。");
+            }
+        }
+        return payload;
+    }
+
+    /**
+     * Replace local preference context only. Model endpoint/key, Bilibili login,
+     * settings other than the two taste fields, and experiment identity remain.
+     * The previous state is kept as state.json.pre-import-backup (private app dir).
+     */
+    public JSONObject importContextBundle(JSONObject bundle) throws Exception {
+        JSONObject payload = validatedContextPayload(bundle);
+        synchronized (lock) {
+            JSONObject next = JsonUtil.copy(state);
+            next.put("rounds", JsonUtil.copy(payload.getJSONArray("rounds")));
+            next.put("memory", JsonUtil.copy(payload.getJSONObject("memory")));
+            JSONObject importedTaste = payload.optJSONObject("taste");
+            if (importedTaste != null && importedTaste.optInt("version", 0) == TasteLedger.VERSION)
+                next.put("taste", JsonUtil.copy(importedTaste));
+            else
+                next.remove("taste");
+            next.remove("prefetch");
+            next.remove("lastVote");
+            JSONObject nextSettings = next.optJSONObject("settings");
+            if (nextSettings == null) nextSettings = defaultSettings();
+            next.put("settings", nextSettings);
+            JSONObject prefs = payload.optJSONObject("preferences");
+            if (prefs != null) {
+                nextSettings.put("extraPreferenceNote", prefs.optString("extraPreferenceNote", "").trim());
+                nextSettings.put("avoidTopics", prefs.optString("avoidTopics", "").trim());
+            }
+            JSONObject ds = defaultSettings();
+            for (java.util.Iterator<String> it = ds.keys(); it.hasNext(); ) {
+                String k = it.next();
+                if (!nextSettings.has(k)) nextSettings.put(k, ds.opt(k));
+            }
+            // Backfill evidence/round indexes in the copy. If this throws, live state is untouched.
+            TasteLedger.ensure(next);
+            // Keep one private rollback copy of the state we're replacing.
+            try (FileOutputStream out = new FileOutputStream(new File(dir, "state.json.pre-import-backup"))) {
+                out.write(state.toString().getBytes(StandardCharsets.UTF_8));
+                out.getFD().sync();
+            }
+            // Invalidate any in-flight generation; its result will be discarded by epoch.
+            pipelineEpoch++;
+            generating = false;
+            error = null;
+            state = next;
+            saveLocked();
+            JSONObject summary = contextSummary(payload);
+            ledger("context_imported", summary);
+            JSONObject out = new JSONObject();
+            out.put("ok", true);
+            out.put("summary", summary);
+            return out;
         }
     }
 

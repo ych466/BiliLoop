@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#FFF8FA">
   <title>BiliLoop</title>
 <link rel="icon" href="/brand-icon.png" type="image/png">
-  <link rel="stylesheet" href="/style.css?v=29">
+  <link rel="stylesheet" href="/style.css?v=30">
 </head>
 <body>
   <div id="app">
@@ -147,6 +147,16 @@
             </div>
             <div id="settingsStatus" class="panel-status"></div>
             <p class="panel-note">API Key 仅保存在本机，不写入日志或导出。需兼容 OpenAI Chat Completions + tools。</p>
+            <div class="context-transfer-card">
+              <div class="field-label">偏好上下文</div>
+              <p class="panel-note">换设备继续用：迁移长期记忆、证据账本、已完成的历史评价和口味设置。只在本机写入 / 读取你选择的 JSON 文件，不上传云端；不含 API Key、B 站登录、当前轮或实验身份。文件包含偏好摘要与历史，请自行保管，只导入可信文件。</p>
+              <div class="panel-actions">
+                <button id="exportContextBtn" class="pill primary" type="button">导出上下文</button>
+                <button id="importContextBtn" class="pill" type="button">导入上下文</button>
+              </div>
+              <input id="contextImportFile" type="file" accept=".json,application/json,text/plain" hidden>
+              <div id="contextTransferStatus" class="panel-status" role="status"></div>
+            </div>
             <div class="panel-actions">
               <button id="resetExperimentBtn" class="pill danger" type="button">重置实验（保留设置与登录）</button>
             </div>
@@ -246,6 +256,6 @@
     </section>
   </template>
 
-<script src="/app.js?v=26" defer></script>
+<script src="/app.js?v=27" defer></script>
 </body>
 </html>
