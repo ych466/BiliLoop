@@ -6,7 +6,7 @@
 
 欢迎关注：[https://space.bilibili.com/74110886?spm_id_from=333.1365.0.0](https://space.bilibili.com/74110886?spm_id_from=333.1365.0.0)
 
-**当前源码版本：v1.19.5（versionCode 47）** · Android 8.0+ · 推荐逻辑与记忆都在手机本地运行 · 非官方开源项目，与哔哩哔哩官方无关联。
+**当前源码版本：v1.19.6（versionCode 48）** · Android 8.0+ · 推荐逻辑与记忆都在手机本地运行 · 非官方开源项目，与哔哩哔哩官方无关联。
 
 <p>
   <img src="docs/screenshots/android-phone-v1194-gate.png" width="330" alt="BiliLoop 开始页">
@@ -183,11 +183,13 @@ Prompt 和策略改了一点点，到底有没有让推荐更好？只看自己�
 5. **退出与恢复。** 退出时停止上报、清空待发队列；如果正在一轮里，本轮的实验策略会生效到结束，下个安全边界恢复 baseline。这时**不会**删除服务端已有的匿名用户与历史统计（需要管理接口单独删）。
 6. **故障保护。** 服务端有全局 `killSwitch`；sync 拉不到可用 assignment 或退出后会在下个安全边界恢复 baseline。App 没有网络/没有加入计划时推荐照常工作。控制面只接收策略/匿名统计，不调用 LLM、不碰 B 站、不保存你的本地上下文或 API Key。
 
+**v1.19.6 的实验状态机修复**：baseline 在任何 arm 应用前采集；每个 arm 都从进入实验前的 baseline 叠加，不再继承上一臂残留字段；未知 payload 字段会被拒绝而不会误记 exposure；回到前台满 15 分钟会重新同步，启动时会重试待发指标队列。多臂仿真、真实客户端推送与 baseline/opt-out 恢复的审计证据及剩余统计缺口见 [AB-READINESS-REVIEW-2026-12-22.md](docs/AB-READINESS-REVIEW-2026-12-22.md)。
+
 ### 分组方式与当前进度
 
 - **`between_user`（在线 A/B）**：用户 enroll 时按稳定 HMAC 分桶分到一个 arm；先分组后生成，避免把同一用户的偏好混在两个策略里。目前服务端/客户端实现的是这条路径，策略分发和指标上报都已接入客户端。
 - **已部署的实验**：`exp_20261222-115143_ecf99d`（名称 `Base v2`），目前是**单臂基线**：`base-v2` v1，`explorationMode=balanced`，100% eligible opt-in 用户。它的作用是先建立基线并走通 enroll → sync → 应用 → exposure/round 链路；**单臂不代表已经能得出 A/B 胜负**。真正有对照的多臂实验要由管理员在控制面里创建策略版本和 arms。
-- **`local_crossover`（作者本地盲测）**：设计上是在同一台手机、同一时间点，用本地快照在策略 A、B 之间回滚切换并盲测；服务端已有接口与计划对象，但 **Android 客户端尚未实现本地 snapshot/restore 和 crossover UI**，当前 1.19.5 不会走这条路径。
+- **`local_crossover`（作者本地盲测）**：设计上是在同一台手机、同一时间点，用本地快照在策略 A、B 之间回滚切换并盲测；服务端已有接口与计划对象，但 **Android 客户端尚未实现本地 snapshot/restore 和 crossover UI**，当前 1.19.6 不会走这条路径。
 
 ### 上报边界
 

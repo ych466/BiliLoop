@@ -56,6 +56,7 @@ final class ExperimentManager {
         }
     });
     private volatile boolean started = false;
+    private volatile long lastSyncRequestAt = 0;
     private volatile String appVersion = "";
 
     ExperimentManager(Context context, LoopEngine engine) {
@@ -177,13 +178,24 @@ final class ExperimentManager {
     void onAppStart() {
         started = true;
         if (!optedIn()) return;
+        lastSyncRequestAt = System.currentTimeMillis();
         io.execute(() -> {
             try {
                 enrollAndSyncBlocking();
             } catch (Exception ex) {
                 setLastError(ex);
+            } finally {
+                flushAsync();
             }
         });
+    }
+
+    /** Revalidate on foreground only after the server's 15-minute TTL window. */
+    void onAppForeground() {
+        if (!started || !optedIn()) return;
+        long now = System.currentTimeMillis();
+        if (now - lastSyncRequestAt < 60_000L) return;
+        if (now - prefs.getLong("lastSyncAt", 0) >= 15 * 60_000L) onAppStart();
     }
 
     // ------------------------------------------------------------------
@@ -259,6 +271,7 @@ final class ExperimentManager {
                     String baseline = prefs.getString("baselineSettings", "");
                     if (!baseline.isEmpty()) engine.saveSettings(new JSONObject(baseline));
                     prefs.edit().remove("activeAssignment").remove("activeDefault")
+                            .remove("baselineSettings")
                             .putBoolean("pendingRestore", false).apply();
                 } catch (Exception ex) { setLastError(ex); }
             }
@@ -269,24 +282,35 @@ final class ExperimentManager {
             String pendingDefault = prefs.getString("pendingDefault", "");
             String activeAssignment = prefs.getString("activeAssignment", "");
             String activeDefault = prefs.getString("activeDefault", "");
+            JSONObject baselineSettingsObj = null;
+            String baselineText = prefs.getString("baselineSettings", "");
+            if (!baselineText.isEmpty()) {
+                try { baselineSettingsObj = new JSONObject(baselineText); }
+                catch (Exception ignored) { baselineSettingsObj = null; }
+            }
+            // Capture the pre-experiment settings BEFORE the first strategy is applied.
+            // All arms are applied over this immutable baseline, never over the previous arm.
+            if (baselineSettingsObj == null && (activeAssignment.isEmpty() && activeDefault.isEmpty())) {
+                baselineSettingsObj = engine.getSettings();
+            }
             if (!pendingAssignment.isEmpty()) {
                 JSONObject a = new JSONObject(pendingAssignment);
                 JSONObject strategy = a.optJSONObject("strategy");
                 if (strategy == null) throw new IOException("分组缺少 strategy");
-                if (applyStrategy(strategy)) {
-                    if (prefs.getString("baselineSettings", "").isEmpty())
-                        prefs.edit().putString("baselineSettings", engine.getSettings().toString()).apply();
+                JSONObject baseForArm = baselineSettingsObj == null ? engine.getSettings() : baselineSettingsObj;
+                if (applyStrategy(strategy, baseForArm)) {
                     prefs.edit().putString("activeAssignment", a.toString())
+                            .putString("baselineSettings", baseForArm.toString())
                             .remove("pendingAssignment").remove("activeDefault")
                             .putBoolean("pendingRestore", false).apply();
                     sendExposure(a);
                 }
             } else if (!pendingDefault.isEmpty()) {
                 JSONObject strategy = new JSONObject(pendingDefault);
-                if (applyStrategy(strategy)) {
-                    if (prefs.getString("baselineSettings", "").isEmpty())
-                        prefs.edit().putString("baselineSettings", engine.getSettings().toString()).apply();
+                JSONObject baseForArm = baselineSettingsObj == null ? engine.getSettings() : baselineSettingsObj;
+                if (applyStrategy(strategy, baseForArm)) {
                     prefs.edit().putString("activeDefault", strategy.toString())
+                            .putString("baselineSettings", baseForArm.toString())
                             .remove("pendingDefault").remove("activeAssignment")
                             .putBoolean("pendingRestore", false).apply();
                 }
@@ -296,6 +320,7 @@ final class ExperimentManager {
                     engine.saveSettings(new JSONObject(baseline));
                 }
                 prefs.edit().remove("activeAssignment").remove("activeDefault")
+                        .remove("baselineSettings")
                         .putBoolean("pendingRestore", false).apply();
             }
         } catch (Exception ex) {
@@ -315,6 +340,11 @@ final class ExperimentManager {
 
     /** Apply only the framework this app actually implements. */
     private boolean applyStrategy(JSONObject strategy) {
+        return applyStrategy(strategy, engine.getSettings());
+    }
+
+    /** Apply one arm over the pre-experiment baseline, never over another arm's leftovers. */
+    private boolean applyStrategy(JSONObject strategy, JSONObject baseline) {
         String framework = strategy.optString("framework", "");
         if (!"bililoop.v2-settings".equals(framework)) {
             setErrorText("App 不支持策略框架：" + framework);
@@ -338,7 +368,15 @@ final class ExperimentManager {
         try {
             JSONObject payload = strategy.optJSONObject("payload");
             if (payload == null) return false;
-            JSONObject merged = new JSONObject(engine.getSettings().toString());
+            java.util.List<String> allowed = java.util.Arrays.asList(APPLY_KEYS);
+            for (java.util.Iterator<String> it = payload.keys(); it.hasNext(); ) {
+                String key = it.next();
+                if (!allowed.contains(key)) {
+                    setErrorText("App 不支持策略字段：" + key);
+                    return false;
+                }
+            }
+            JSONObject merged = new JSONObject((baseline == null ? engine.getSettings() : baseline).toString());
             for (String k : APPLY_KEYS) {
                 if (payload.has(k)) merged.put(k, payload.get(k));
             }

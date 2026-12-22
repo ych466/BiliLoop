@@ -306,6 +306,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (webView != null) webView.onResume();
+        if (experiment != null) experiment.onAppForeground();
         if (pausedByLifecycle && player != null) {
             pausedByLifecycle = false;
             if (player.getPlaybackState() != Player.STATE_IDLE && player.getPlaybackState() != Player.STATE_ENDED)
