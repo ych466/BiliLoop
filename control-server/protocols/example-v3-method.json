@@ -1,0 +1,53 @@
+{
+  "strategies": [
+    {
+      "id": "paper-example-baseline",
+      "version": "1",
+      "framework": "bililoop.v3-method",
+      "label": "Baseline — current balanced agent",
+      "description": "Template control arm. Reads as normal balanced agent (empty method instructions, default temperature).",
+      "payload": {
+        "explorationMode": "balanced",
+        "methodId": "baseline-balanced",
+        "methodInstructions": "",
+        "methodTemperature": 0.6
+      },
+      "minAppVersion": "1.19.7",
+      "requiredCapabilities": ["strategy-method.v1"],
+      "status": "published"
+    },
+    {
+      "id": "paper-example-a",
+      "version": "1",
+      "framework": "bililoop.v3-method",
+      "label": "Paper-A — example exploration-heavy method",
+      "description": "TEMPLATE ONLY: replace description/instructions/slots with the actual paper-derived method before publishing a real version.",
+      "payload": {
+        "explorationMode": "balanced",
+        "methodId": "paper-example-a-v1",
+        "methodInstructions": "这是模板示例，不是论文原文：优先找最近 7 天内发布的新方向；同一主题内只改变一个变量，明确写出本轮验证的假设。",
+        "methodModeSlots": ["exploit", "adjacent", "explore", "explore", "explore"],
+        "methodTemperature": 0.7
+      },
+      "minAppVersion": "1.19.7",
+      "requiredCapabilities": ["strategy-method.v1"],
+      "status": "published"
+    }
+  ],
+  "experiment": {
+    "name": "TEMPLATE ONLY — exemplar v3 method experiment (paused)",
+    "mode": "between_user",
+    "status": "paused",
+    "allocationBps": 10000,
+    "priority": 100,
+    "eligibility": {
+      "platforms": ["android"],
+      "minAppVersion": "1.19.7",
+      "requiredCapabilities": ["strategy-method.v1"]
+    },
+    "arms": [
+      {"strategyId": "paper-example-baseline", "strategyVersion": "1", "label": "baseline", "weightBps": 5000},
+      {"strategyId": "paper-example-a", "strategyVersion": "1", "label": "paper-a", "weightBps": 5000}
+    ]
+  }
+}

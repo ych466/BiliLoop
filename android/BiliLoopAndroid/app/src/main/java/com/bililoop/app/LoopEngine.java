@@ -115,6 +115,11 @@ public class LoopEngine {
         s.put("avoidTopics", "");
         s.put("maxToolRounds", 20);
         s.put("maxToolCalls", 70);
+        // Optional method-layer fields. Empty defaults preserve the v2 behavior.
+        s.put("methodId", "");
+        s.put("methodInstructions", "");
+        s.put("methodModeSlots", new JSONArray());
+        s.put("methodTemperature", 0.6);
         return s;
     }
 
@@ -367,6 +372,17 @@ public class LoopEngine {
             s.put("avoidTopics", in.optString("avoidTopics", s.optString("avoidTopics", "")).trim());
             s.put("maxToolRounds", 20);
             s.put("maxToolCalls", 70);
+            String methodId = in.optString("methodId", s.optString("methodId", "")).trim();
+            if (methodId.length() > 80) methodId = methodId.substring(0, 80);
+            s.put("methodId", methodId);
+            String methodInstructions = in.optString("methodInstructions", s.optString("methodInstructions", "")).trim();
+            if (methodInstructions.length() > 2000) methodInstructions = methodInstructions.substring(0, 2000);
+            s.put("methodInstructions", methodInstructions);
+            s.put("methodModeSlots", normalizedMethodSlots(
+                    in.has("methodModeSlots") ? in.optJSONArray("methodModeSlots") : s.optJSONArray("methodModeSlots")));
+            double methodTemp = in.optDouble("methodTemperature", s.optDouble("methodTemperature", 0.6));
+            if (Double.isNaN(methodTemp)) methodTemp = 0.6;
+            s.put("methodTemperature", Math.max(0.0, Math.min(1.5, methodTemp)));
             String afterSig = generationSettingsSig(s);
             boolean promptChanged = !beforeSig.equals(afterSig);
             saveLocked();
@@ -391,13 +407,31 @@ public class LoopEngine {
     }
 
     private static String generationSettingsSig(JSONObject s) {
+        JSONArray methodSlots = s.optJSONArray("methodModeSlots");
         return "base=" + s.optString("apiBaseUrl", "")
                 + "|model=" + s.optString("model", "")
                 + "|mode=" + s.optString("explorationMode", "balanced")
                 + "|max=" + JsonUtil.optInt(s, "maxDurationMinutes", 20)
                 + "|web=" + s.optBoolean("enableWebSearch", true)
                 + "|extra=" + s.optString("extraPreferenceNote", "")
-                + "|avoid=" + s.optString("avoidTopics", "");
+                + "|avoid=" + s.optString("avoidTopics", "")
+                + "|methodId=" + s.optString("methodId", "")
+                + "|methodInstructions=" + s.optString("methodInstructions", "")
+                + "|methodSlots=" + (methodSlots == null ? "" : methodSlots.toString())
+                + "|methodTemp=" + s.optDouble("methodTemperature", 0.6);
+    }
+
+    private static JSONArray normalizedMethodSlots(JSONArray input) {
+        JSONArray out = new JSONArray();
+        if (input == null || input.length() != 5) return out;
+        for (int i = 0; i < input.length(); i++) {
+            String m = input.optString(i, "").trim();
+            if (!("exploit".equals(m) || "adjacent".equals(m) || "explore".equals(m) || "probe".equals(m))) {
+                return new JSONArray();
+            }
+            out.put(m);
+        }
+        return out;
     }
 
     public String testConnection() throws Exception {

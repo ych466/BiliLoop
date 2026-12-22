@@ -90,3 +90,22 @@ v1.19.5 的 payload 合并只遍历白名单 `APPLY_KEYS`，多余字段被忽�
 - [ ] 预注册 + 功效/MDE + 用户级聚类分析脚本（等进入正式实验前，按文献步骤再做）
 - [ ] 如需 prompt/framework 级策略或 crossover：先补对应客户端能力与隐私同意版本
 - [ ] 如需严格 TTL 停止：补前台定时同步（当前仅 onResume 15min/重启/手动）
+
+---
+
+## 7. 后续补齐（v1.19.7 / control-server 0.3.0）
+
+上文保留审计当时的状态。随后已补齐：
+
+- **`bililoop.v3-method` 方法层**（客户端 v1.19.7/code49）：新增受约束的 methodId、methodInstructions、methodModeSlots、methodTemperature；旧 v2 framework 行为不变；旧客户端不 eligible。已用 JVM 测试验证 plan slots/prompt 注入，并在真实模拟器上验证策略成功应用及 opt-out 清空方法字段。
+- **服务端 v0.3.0**：发布 v3/v2 payload schema 校验；新增 `GET /v1/admin/experiments/{id}/analysis`，提供用户级 `likesPerCompletedRound` 均值、arm−control 差、cluster bootstrap 95%CI、双侧 permutation p、SRM χ² 诊断。测试见 `control-server/tests/test_method_analysis.py`。
+- **可靠性**：Android 端常驻 ticker 每60s触发到期 sync/flush（不再依赖 onResume）；队列失败 1m→5m→30m→2h 退避，成功清零；>500 条溢出计入 `droppedMetrics`。
+- **论文→实验工作流**：`control-server/ab_admin.py protocol FILE` 可一次发布 strategies + 创建 experiment；`protocols/example-v3-method.json` 与 `protocols/README.md` 给出方法与命令。
+
+仍未完成/明确不在当前范围：
+
+- `local_crossover` 客户端 snapshot/restore 与 crossover UI 仍未实现；当前论文式 A/B 是 `between_user`。
+- 任意 prompt/agent 框架需要新客户端 adapter 与新 capability，不能用未知字段硬塞。
+- 分析接口不是完整统计方案：预注册、MDE/power、序贯边界、缺失处理、多重比较仍需在正式实验前按文献方法制定。
+- 客户端未自行校验 payloadHash（依赖 HTTPS/TLS）；主机级备份/证书轮换等运维项未在本审计验证。
+- 模拟器验收后、生产0.2.0升级到0.3.0前，线上还不会出现 analysis 端点与 v3 发布校验；部署凭据不在工作区。

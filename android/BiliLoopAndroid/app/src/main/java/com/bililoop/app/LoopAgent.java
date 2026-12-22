@@ -72,12 +72,16 @@ class LoopAgent {
         Map<String, JSONObject> details = new LinkedHashMap<>();
         int maxRounds = clamp(JsonUtil.optInt(settings, "maxToolRounds", 20), 12, 30);
         int maxCalls = clamp(JsonUtil.optInt(settings, "maxToolCalls", 70), 30, 120);
+        double generationTemp = settings.optDouble("methodTemperature", 0.6);
+        if (Double.isNaN(generationTemp)) generationTemp = 0.6;
+        generationTemp = Math.max(0.0, Math.min(1.5, generationTemp));
         int callsUsed = 0;
         boolean reminded = false;
         boolean convergeReminded = false;
         String lastSubmitError = null;
         trace.add("start round=" + roundNumber + " required=" + Prompts.modeSummary(requiredModes) +
                 " planQ=" + plan.optString("question", "") +
+                " method=" + plan.optString("methodId", "") +
                 " favoriteSeeds=" + (favorites == null ? 0 : favorites.length()));
 
         for (int step = 0; step < maxRounds; step++) {
@@ -92,7 +96,7 @@ class LoopAgent {
 
             JSONObject reply;
             try {
-                reply = OpenAiClient.chat(settings, messages, tools, 0.6);
+                reply = OpenAiClient.chat(settings, messages, tools, generationTemp);
             } catch (IOException e) {
                 trace.add("chat exception: " + e.getMessage());
                 throw e;

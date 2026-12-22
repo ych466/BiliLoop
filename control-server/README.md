@@ -7,6 +7,8 @@ Optional server for **strategy distribution** and **minimal A/B metrics**. It do
 - Admin endpoints use `X-Admin-Token`. Set `BILILOOP_ADMIN_TOKEN` in the server environment, not in the APK or source.
 - `data/`, `build/`, `*.log` and `.deploy/` are local-only and gitignored.
 
+**v0.3.0 additions:** schema validation for the known `bililoop.v2-settings` / `bililoop.v3-method` strategy payloads (unknown frameworks remain opaque), and a user-level experiment `analysis` endpoint (cluster bootstrap CI, permutation test, SRM). Operator CLI and paper-to-experiment protocol template: [`ab_admin.py`](ab_admin.py) and [`protocols/README.md`](protocols/README.md).
+
 ## Run locally
 
 ```powershell
@@ -25,7 +27,7 @@ For internet use, put it behind an HTTPS reverse proxy. Do not expose the admin 
 
 ## What it does
 
-1. Registers immutable, versioned **strategies** (`framework`, `payload`, `minAppVersion`, `requiredCapabilities`). The server does not interpret the payload; it only stores and delivers it.
+1. Registers immutable, versioned **strategies** (`framework`, `payload`, `minAppVersion`, `requiredCapabilities`). Known frameworks have their payload schema validated at publish time; unknown frameworks remain opaque.
 2. Enrolls **anonymous users** (`/v1/client/enroll`): returns one random `userId` and `clientToken`; only the token hash is stored. Later client requests use `Authorization: Bearer <clientToken>`.
 3. Assigns strategies (`/v1/client/sync`): supports `between_user` online assignment and the `local_crossover` plan (the Android client currently implements the online path; local snapshot rollback and crossover UI are not implemented).
 4. Ingests minimal metrics (`/v1/metrics`) and produces per-arm summaries. `round` events carry `roundId`, `itemsShown`, `likeCount`, `completed`; `exposure` carries `strategyId`, `strategyVersion`, `manifestRevision`. Event IDs are idempotent.
@@ -55,6 +57,7 @@ Assignments are stable for one anonymous user/experiment. A client only applies 
 | `GET` | `/v1/admin/experiments` / `/{id}` | inspect experiments |
 | `POST` | `/v1/admin/experiments/{id}/status` | `running` / `paused` / `stopped` |
 | `GET` | `/v1/admin/experiments/{id}/summary` | per-arm counts |
+| `GET` | `/v1/admin/experiments/{id}/analysis` | user-level `likesPerCompletedRound` comparison: bootstrap CI, permutation p, SRM |
 | `GET` | `/v1/admin/experiments/{id}/metrics` | raw events (optional arm/kind filters) |
 | `PUT` | `/v1/admin/default` | set a default strategy (blocked while a between-user experiment is running) |
 | `POST` | `/v1/admin/safety` | global `killSwitch` |
@@ -66,6 +69,7 @@ Assignments are stable for one anonymous user/experiment. A client only applies 
 - `between_user` assigns an arm before generation, based on a stable HMAC bucket. `local_crossover` was designed for author-side blind testing using local snapshots; it is not yet wired into the Android UI.
 - The currently deployed experiment in the v1.19.1 notes is a single-arm baseline (`Base v2`, `explorationMode=balanced`) to validate the pipeline, not a completed two-arm efficacy test.
 - Security boundary: the token protects against one user reporting as another; enrollment rate limiting / Play Integrity and token-at-rest encryption are not implemented yet. Treat this as a personal research control plane, not a hardened multi-tenant service.
+- `analysis` aggregates each evaluable user's completed rounds first, then compares arm means (default control: first arm by order; override with `?control=`). It returns a deterministic user-level cluster-bootstrap 95% CI and two-sided permutation p-value, plus a chi-square sample-ratio-mismatch diagnostic over assigned users (alert at p&lt;0.001). Users without a completed round count in assignedUsers but not in armMean, so report attrition; this is not an ITT analysis and the endpoint does not replace pre-registration, power analysis or a full statistical plan. Use `ab_admin.py analysis <experimentId>`.
 
 ## Tests
 
@@ -73,4 +77,4 @@ Assignments are stable for one anonymous user/experiment. A client only applies 
 python -m unittest discover -s tests -p "test_server.py"
 ```
 
-or run `python tests/test_server.py`. Tests cover enrollment/token auth, stable assignment, payload hash, idempotent metrics, visibility/kill switch, experiment summary, SQLite persistence and user deletion.
+or run `python tests/test_server.py` and `python tests/test_method_analysis.py`. Tests cover enrollment/token auth, stable assignment, payload hash, idempotent metrics, visibility/kill switch, experiment summary, SQLite persistence and user deletion, plus v3-method payload validation and the user-level analysis endpoint.

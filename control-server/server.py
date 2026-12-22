@@ -16,8 +16,10 @@ import argparse
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
+import random
 import secrets
 import sqlite3
 import sys
@@ -28,7 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-SERVER_VERSION = "0.2.0"
+SERVER_VERSION = "0.3.0"
 SERVICE = "bililoop-control-server"
 SCOPE = ["strategy-update", "metrics-ingest"]
 MAX_BODY = 4 * 1024 * 1024
@@ -37,6 +39,9 @@ STRATEGY_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
 MODES = {"between_user", "local_crossover"}
 EXP_STATUSES = {"running", "paused", "stopped"}
 SAFE_SETTINGS = None  # anti-footgun: strategy payloads are opaque to this server
+V2_SETTINGS_KEYS = {"explorationMode", "extraPreferenceNote", "avoidTopics", "maxDurationMinutes", "enableWebSearch"}
+METHOD_KEYS = {"methodId", "methodInstructions", "methodModeSlots", "methodTemperature"}
+METHOD_MODES = {"exploit", "adjacent", "explore", "probe"}
 
 
 class HttpError(Exception):
@@ -66,6 +71,52 @@ def payload_hash(framework: str, payload: Any) -> str:
     return sha256_text(framework + "\n" + canonical(payload))
 
 
+def validate_strategy_payload(framework: str, payload: dict, required_caps: list[str]) -> None:
+    """Validate the payload contract for frameworks whose client adapter we know.
+
+    Unknown frameworks stay opaque (the control plane cannot validate an adapter it
+    does not own). Invalid known payloads must fail at publish time, not become
+    silent no-op arms counted as exposure.
+    """
+    if framework not in ("bililoop.v2-settings", "bililoop.v3-method"):
+        return
+    for key in payload:
+        if key not in V2_SETTINGS_KEYS and not (
+            framework == "bililoop.v3-method" and key in METHOD_KEYS
+        ):
+            raise HttpError(400, f"{framework} does not allow payload field: {key}")
+    if "explorationMode" in payload and payload["explorationMode"] not in ("balanced", "conservative", "curious"):
+        raise HttpError(400, "explorationMode must be balanced|conservative|curious")
+    if "maxDurationMinutes" in payload:
+        v = payload["maxDurationMinutes"]
+        if isinstance(v, bool) or not isinstance(v, int) or not (0 <= v <= 180):
+            raise HttpError(400, "maxDurationMinutes must be an integer 0..180")
+    if "enableWebSearch" in payload and not isinstance(payload["enableWebSearch"], bool):
+        raise HttpError(400, "enableWebSearch must be boolean")
+    for key in ("extraPreferenceNote", "avoidTopics"):
+        if key in payload and (not isinstance(payload[key], str) or len(payload[key]) > 2000):
+            raise HttpError(400, f"{key} must be a string of at most 2000 chars")
+    if framework != "bililoop.v3-method":
+        return
+    if "strategy-method.v1" not in required_caps:
+        raise HttpError(400, "bililoop.v3-method requires requiredCapabilities to include strategy-method.v1")
+    mid = payload.get("methodId")
+    if not isinstance(mid, str) or not (1 <= len(mid.strip()) <= 80) or "\n" in mid or "\r" in mid:
+        raise HttpError(400, "methodId must be a single-line string of 1..80 chars")
+    if "methodInstructions" in payload:
+        instructions = payload["methodInstructions"]
+        if not isinstance(instructions, str) or len(instructions.strip()) > 2000:
+            raise HttpError(400, "methodInstructions must be a string of at most 2000 chars")
+    if "methodModeSlots" in payload:
+        slots = payload["methodModeSlots"]
+        if not isinstance(slots, list) or len(slots) != 5 or any(not isinstance(x, str) or x not in METHOD_MODES for x in slots):
+            raise HttpError(400, "methodModeSlots must be five values from exploit|adjacent|explore|probe")
+    if "methodTemperature" in payload:
+        temp = payload["methodTemperature"]
+        if isinstance(temp, bool) or not isinstance(temp, (int, float)) or not (0 <= temp <= 1.5):
+            raise HttpError(400, "methodTemperature must be a number in 0..1.5")
+
+
 def version_tuple(v: str) -> tuple[int, ...]:
     return tuple(int(x) for x in re.findall(r"\d+", str(v)))
 
@@ -75,6 +126,51 @@ def version_ge(a: str, b: str) -> bool:
     # pad shorter tuples so "1.18" >= "1.18.0"
     n = max(len(aa), len(bb))
     return aa + (0,) * (n - len(aa)) >= bb + (0,) * (n - len(bb))
+
+
+def _gamma_q(a: float, x: float) -> float:
+    """Regularized upper incomplete gamma Q(a,x), stdlib only (Numerical Recipes)."""
+    if x < 0 or a <= 0:
+        raise ValueError("bad gamma arguments")
+    if x == 0:
+        return 1.0
+    if x < a + 1.0:
+        # series for lower P(a,x), return 1-P
+        ap = a
+        total = 1.0 / a
+        delta = total
+        for _ in range(300):
+            ap += 1.0
+            delta *= x / ap
+            total += delta
+            if abs(delta) < abs(total) * 1e-15:
+                break
+        return max(0.0, min(1.0, 1.0 - total * math.exp(-x + a * math.log(x) - math.lgamma(a))))
+    # Lentz continued fraction for Q
+    tiny = 1e-300
+    b = x + 1.0 - a
+    c = 1.0 / tiny
+    d = 1.0 / b
+    h = d
+    for i in range(1, 300):
+        an = -i * (i - a)
+        b += 2.0
+        d = an * d + b
+        if abs(d) < tiny: d = tiny
+        c = b + an / c
+        if abs(c) < tiny: c = tiny
+        d = 1.0 / d
+        delta = d * c
+        h *= delta
+        if abs(delta - 1.0) < 1e-15:
+            break
+    return max(0.0, min(1.0, math.exp(-x + a * math.log(x) - math.lgamma(a)) * h))
+
+
+def chi_square_sf(x: float, df: int) -> float:
+    if df <= 0:
+        return 1.0
+    return _gamma_q(df / 2.0, max(0.0, x) / 2.0)
 
 
 def _strings(v: Any, limit: int = 50) -> list[str]:
@@ -280,6 +376,7 @@ class Store:
                     if not same:
                         raise HttpError(409, f"strategy {strategy_id}@{version} already exists with different content; publish a new version")
                     return self._strategy(old), False
+                validate_strategy_payload(framework, payload, required_caps)
                 con.execute(
                     "INSERT INTO strategies(id,version,framework,label,description,payload_json,payload_hash,min_app_version,required_capabilities_json,status,created_at) "
                     "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
@@ -949,6 +1046,170 @@ class Store:
                 arm["likeRatePerShown"] = arm["likes"] / arm["itemsShown"]
         return {"ok": True, "experimentId": exp_id, "arms": [by_arm[a["armId"]] for a in exp["arms"]]}
 
+    def metrics_analysis(self, exp_id: str, control_arm_id: str | None = None,
+                         bootstrap_samples: int = 2000, permutations: int = 5000) -> dict:
+        """User-level analysis for a between-user experiment.
+
+        Each user gets one outcome: mean likes per completed round across their own
+        completed rounds. Comparisons are arm minus control. Confidence intervals
+        resample users within each arm (cluster bootstrap). P-values are two-sided
+        permutation tests over user outcomes. Assignment counts get a chi-square
+        sample-ratio-mismatch diagnostic against the declared arm weights.
+        """
+        exp = self.get_experiment(exp_id)
+        if exp is None:
+            raise HttpError(404, "experiment not found: " + exp_id)
+        if exp["mode"] != "between_user":
+            raise HttpError(400, "metrics_analysis is only defined for between_user experiments")
+        arms = exp["arms"]
+        if control_arm_id is None:
+            control_arm_id = sorted(arms, key=lambda a: a["order"])[0]["armId"]
+        if not any(a["armId"] == control_arm_id for a in arms):
+            raise HttpError(400, "control arm is not part of this experiment")
+        summary = self.metrics_summary(exp_id)
+        sm_by = {a["armId"]: a for a in summary["arms"]}
+
+        with self._lock:
+            con = self._connect()
+            try:
+                rows = con.execute(
+                    "SELECT arm_id,user_id,data_json FROM metrics WHERE experiment_id=? AND kind='round'",
+                    (exp_id,),
+                ).fetchall()
+                assigned_rows = con.execute(
+                    "SELECT arm_id,count(*) n FROM assignments WHERE experiment_id=? GROUP BY arm_id", (exp_id,),
+                ).fetchall()
+            finally:
+                con.close()
+        valid_ids = {a["armId"] for a in arms}
+        # user_id -> [completed_rounds, likes]
+        per_user: dict[str, dict[str, list[int]]] = {a["armId"]: {} for a in arms}
+        for r in rows:
+            if r["arm_id"] not in valid_ids:
+                continue
+            try:
+                d = json.loads(r["data_json"])
+                if d.get("completed") is not True:
+                    continue
+                rec = per_user[r["arm_id"]].setdefault(r["user_id"], [0, 0])
+                rec[0] += 1
+                rec[1] += int(d.get("likeCount", 0))
+            except (ValueError, TypeError, json.JSONDecodeError):
+                continue
+        arm_out: list[dict] = []
+        outcomes: dict[str, list[float]] = {}
+        for a in arms:
+            aid = a["armId"]; users = per_user[aid]
+            vals = [v[1] / v[0] for v in users.values() if v[0] > 0]
+            outcomes[aid] = vals
+            n = len(vals)
+            mean = (sum(vals) / n) if n else None
+            sd = None
+            if n >= 2:
+                sd = math.sqrt(sum((x - mean) ** 2 for x in vals) / (n - 1))
+            base = sm_by[aid]
+            arm_out.append({
+                "armId": aid, "order": a["order"], "label": a.get("label", ""),
+                "strategyId": a["strategyId"], "strategyVersion": a["strategyVersion"],
+                "weightBps": a["weightBps"], "assignedUsers": base["assignedUsers"],
+                "exposedUsers": base["exposedUsers"], "completedRounds": base["completedRounds"],
+                "itemsShown": base["itemsShown"], "likes": base["likes"],
+                "evaluableUsers": n, "perUserMetricMean": mean,
+                "perUserMetricSD": sd,
+                "pooledLikesPerCompletedRound": base["likesPerCompletedRound"],
+                "likeRatePerShown": base["likeRatePerShown"],
+                "isControl": aid == control_arm_id,
+            })
+
+        def seeded(*parts: str) -> int:
+            return int.from_bytes(hashlib.sha256("|".join(parts).encode("utf-8")).digest()[:8], "big")
+
+        comparisons: list[dict] = []
+        control_vals = outcomes[control_arm_id]
+        for a in arms:
+            aid = a["armId"]
+            if aid == control_arm_id:
+                continue
+            arm_vals = outcomes[aid]
+            out = {
+                "armId": aid, "controlArmId": control_arm_id,
+                "armMean": (sum(arm_vals) / len(arm_vals)) if arm_vals else None,
+                "controlMean": (sum(control_vals) / len(control_vals)) if control_vals else None,
+                "difference": None, "ci95": None, "permutationPValue": None,
+                "evaluableUsersArm": len(arm_vals), "evaluableUsersControl": len(control_vals),
+            }
+            if arm_vals and control_vals:
+                ma = sum(arm_vals) / len(arm_vals); mc = sum(control_vals) / len(control_vals)
+                obs = ma - mc
+                out["difference"] = obs
+                rng = random.Random(seeded(exp_id, aid, control_arm_id, "perm"))
+                pooled = arm_vals + control_vals
+                total = sum(pooled); na = len(arm_vals); nc = len(control_vals)
+                extreme = 0
+                for _ in range(permutations):
+                    rng.shuffle(pooled)
+                    sa = sum(pooled[:na])
+                    diff = sa / na - (total - sa) / nc
+                    if abs(diff) + 1e-12 >= abs(obs):
+                        extreme += 1
+                out["permutationPValue"] = (extreme + 1) / (permutations + 1)
+                if na >= 2 and nc >= 2:
+                    rng = random.Random(seeded(exp_id, aid, control_arm_id, "boot"))
+                    diffs = []
+                    for _ in range(bootstrap_samples):
+                        sa = 0.0
+                        for _ in range(na): sa += arm_vals[rng.randrange(na)]
+                        sc = 0.0
+                        for _ in range(nc): sc += control_vals[rng.randrange(nc)]
+                        diffs.append(sa / na - sc / nc)
+                    diffs.sort()
+                    lo = diffs[int(0.025 * (len(diffs) - 1))]
+                    hi = diffs[int(0.975 * (len(diffs) - 1))]
+                    out["ci95"] = [lo, hi]
+            comparisons.append(out)
+
+        # Sample-ratio-mismatch diagnostic over assigned users.
+        assigned = {r["arm_id"]: r["n"] for r in assigned_rows}
+        total_assigned = sum(assigned.get(a["armId"], 0) for a in arms)
+        srm = {"test": "chi-square goodness-of-fit on assigned users",
+               "observed": {a["armId"]: assigned.get(a["armId"], 0) for a in arms},
+               "expected": None, "chiSquare": None, "df": None, "pValue": None, "alert": False}
+        if total_assigned > 0:
+            expected = {a["armId"]: total_assigned * a["weightBps"] / 10000.0 for a in arms}
+            chi = sum((assigned.get(a["armId"], 0) - expected[a["armId"]]) ** 2 / expected[a["armId"]]
+                      for a in arms if expected[a["armId"]] > 0)
+            df = sum(1 for a in arms if expected[a["armId"]] > 0) - 1
+            p_srm = chi_square_sf(chi, df) if df > 0 else 1.0
+            srm.update({"expected": expected, "chiSquare": chi, "df": df, "pValue": p_srm,
+                        "alert": bool(p_srm < 0.001)})
+        warnings: list[str] = []
+        if len(arms) < 2:
+            warnings.append("single-arm experiment: no between-arm comparison")
+        for a in arm_out:
+            if a["evaluableUsers"] < 2:
+                warnings.append(a["armId"] + " has fewer than 2 users with a completed round")
+        if total_assigned == 0:
+            warnings.append("no assigned users: SRM test not applicable")
+        return {
+            "ok": True, "analysisVersion": 1, "experimentId": exp_id,
+            "generatedAt": utc_now(), "primaryMetric": "likesPerCompletedRound",
+            "unitOfAnalysis": "user",
+            "method": {
+                "userOutcome": "mean over the user's completed rounds of likeCount per round",
+                "comparison": "armMean - controlMean",
+                "confidenceInterval": "two-sided 95% percentile bootstrap resampling users within arm",
+                "pValue": "two-sided randomization permutation test on user outcome means",
+                "bootstrapSamples": bootstrap_samples, "permutations": permutations,
+                "srm": srm["test"],
+            },
+            "controlArmId": control_arm_id, "arms": arm_out, "comparisons": comparisons,
+            "srm": srm, "warnings": warnings,
+            "definitions": {
+                "evaluableUsers": "assigned users with at least one completed round (descriptive/available-case)",
+                "notITT": "Users with no completed round are counted in assignedUsers but not in armMean; report attrition too.",
+            },
+        }
+
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "BiliLoopControl/" + SERVER_VERSION
@@ -1115,6 +1376,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True, "experiment": st}); return
             if len(tail) == 3 and tail[2] == "summary" and method == "GET":
                 self._send_json(200, self.store.metrics_summary(eid)); return
+            if len(tail) == 3 and tail[2] == "analysis" and method == "GET":
+                try:
+                    boot = int((q.get("bootstrap") or ["2000"])[0])
+                    perms = int((q.get("permutations") or ["5000"])[0])
+                except ValueError:
+                    raise HttpError(400, "bootstrap and permutations must be integers")
+                if not (100 <= boot <= 20000) or not (100 <= perms <= 20000):
+                    raise HttpError(400, "bootstrap and permutations must be in 100..20000")
+                control = (q.get("control") or [None])[0]
+                self._send_json(200, self.store.metrics_analysis(eid, control, boot, perms)); return
             if len(tail) == 3 and tail[2] == "metrics" and method == "GET":
                 try: limit = int((q.get("limit") or ["200"])[0])
                 except ValueError: raise HttpError(400, "limit must be integer")

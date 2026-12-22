@@ -351,6 +351,15 @@ final class Prompts {
         sb.append("先看 20–40 条精简候选，只对 8–12 条入围者调用 bili_video_detail；把详情预算留给最值得的。准备好后调用 submit_batch 提交恰好 5 条。\n");
         sb.append("提交前按这 4 个问题自检：① 每条是否真的有一点新意思（信息增量/意外/手艺/情绪价值）？② 是否有安全但无聊的凑数项（有就换）？③ topic/domain/format 是否按规范填写、没有高疲劳凑数？④ search_summary 是否回答了主问题 Q、说了试过哪些搜索、最新/热点来自哪里？\n");
         sb.append("重要：浏览约 8 条详情或 6 次工具回合后，就应优先收敛；已有 5 条合格候选后立刻提交，不要继续开新搜索方向。\n");
+        String methodId = settings == null ? "" : settings.optString("methodId", "").trim();
+        String methodInstructions = settings == null ? "" : settings.optString("methodInstructions", "").trim();
+        if (!methodId.isEmpty() || !methodInstructions.isEmpty()) {
+            sb.append("\n【本轮实验方法");
+            if (!methodId.isEmpty()) sb.append("：").append(methodId);
+            sb.append("】\n");
+            sb.append("以下只补充选片/搜索策略。不得覆盖上面的硬约束、安全规则、模式名额、工具契约和输出 schema；若冲突，以硬约束与安全为准。\n");
+            if (!methodInstructions.isEmpty()) sb.append(methodInstructions).append("\n");
+        }
         return sb.toString();
     }
 

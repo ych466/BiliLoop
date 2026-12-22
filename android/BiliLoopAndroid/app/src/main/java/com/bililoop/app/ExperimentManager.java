@@ -19,7 +19,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Optional "agent improvement plan" client.
@@ -36,13 +38,17 @@ final class ExperimentManager {
     static final String BASE_URL = "https://bili.tcraft.xyz:33106";
     static final String CONSENT_VERSION = "2026-12-22.1";
     private static final String PREFS = "bililoop_experiment";
-    private static final String[] SUPPORTED_FRAMEWORKS = {"bililoop.v2-settings"};
-    private static final String[] CAPABILITIES = {"strategy-settings.v1", "consent.v1"};
+    private static final String[] SUPPORTED_FRAMEWORKS = {"bililoop.v2-settings", "bililoop.v3-method"};
+    private static final String[] CAPABILITIES = {"strategy-settings.v1", "strategy-method.v1", "consent.v1"};
     private static final String[] APPLY_KEYS = {
             "explorationMode", "extraPreferenceNote", "avoidTopics",
             "maxDurationMinutes", "enableWebSearch"
     };
+    private static final String[] METHOD_KEYS = {
+            "methodId", "methodInstructions", "methodModeSlots", "methodTemperature"
+    };
     private static final int MAX_QUEUE = 500;
+    private static final long[] QUEUE_RETRY_MS = {60_000L, 300_000L, 1_800_000L, 7_200_000L};
 
     private final Context ctx;
     private final LoopEngine engine;
@@ -55,8 +61,18 @@ final class ExperimentManager {
             return t;
         }
     });
+    private final ScheduledExecutorService ticker = Executors.newSingleThreadScheduledExecutor(new ThreadFactory() {
+        @Override public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "bililoop-experiment-ticker");
+            t.setDaemon(true);
+            return t;
+        }
+    });
     private volatile boolean started = false;
+    private boolean tickerStarted = false;
     private volatile long lastSyncRequestAt = 0;
+    private volatile int queueRetryAttempts = 0;
+    private volatile long queueNextRetryAt = 0;
     private volatile String appVersion = "";
 
     ExperimentManager(Context context, LoopEngine engine) {
@@ -103,6 +119,8 @@ final class ExperimentManager {
             o.put("enrolled", hasClient());
             o.put("userId", prefs.getString("userId", ""));
             o.put("queuedEvents", queueSize());
+            o.put("droppedMetrics", prefs.getInt("droppedMetrics", 0));
+            o.put("queueRetryAttempts", queueRetryAttempts);
             o.put("consentAt", prefs.getLong("agreementAt", 0));
             o.put("optInAt", prefs.getLong("optInAt", 0));
             o.put("enrolledAt", prefs.getLong("enrolledAt", 0));
@@ -177,6 +195,7 @@ final class ExperimentManager {
     /** Called once after the local engine is ready. No-op unless opted in. */
     void onAppStart() {
         started = true;
+        ensureTicker();
         if (!optedIn()) return;
         lastSyncRequestAt = System.currentTimeMillis();
         io.execute(() -> {
@@ -194,8 +213,21 @@ final class ExperimentManager {
     void onAppForeground() {
         if (!started || !optedIn()) return;
         long now = System.currentTimeMillis();
-        if (now - lastSyncRequestAt < 60_000L) return;
+        if (now - lastSyncRequestAt < 30_000L) return;
         if (now - prefs.getLong("lastSyncAt", 0) >= 15 * 60_000L) onAppStart();
+    }
+
+    private synchronized void ensureTicker() {
+        if (tickerStarted) return;
+        tickerStarted = true;
+        ticker.scheduleWithFixedDelay(() -> {
+            try {
+                if (optedIn()) {
+                    onAppForeground();
+                    flushAsync();
+                }
+            } catch (Throwable ignored) {}
+        }, 60, 60, TimeUnit.SECONDS);
     }
 
     // ------------------------------------------------------------------
@@ -346,7 +378,8 @@ final class ExperimentManager {
     /** Apply one arm over the pre-experiment baseline, never over another arm's leftovers. */
     private boolean applyStrategy(JSONObject strategy, JSONObject baseline) {
         String framework = strategy.optString("framework", "");
-        if (!"bililoop.v2-settings".equals(framework)) {
+        boolean methodLayer = "bililoop.v3-method".equals(framework);
+        if (!"bililoop.v2-settings".equals(framework) && !methodLayer) {
             setErrorText("App 不支持策略框架：" + framework);
             return false;
         }
@@ -369,16 +402,67 @@ final class ExperimentManager {
             JSONObject payload = strategy.optJSONObject("payload");
             if (payload == null) return false;
             java.util.List<String> allowed = java.util.Arrays.asList(APPLY_KEYS);
+            java.util.List<String> allowedAll = new java.util.ArrayList<>(allowed);
+            if (methodLayer) allowedAll.addAll(java.util.Arrays.asList(METHOD_KEYS));
             for (java.util.Iterator<String> it = payload.keys(); it.hasNext(); ) {
                 String key = it.next();
-                if (!allowed.contains(key)) {
+                if (!allowedAll.contains(key)) {
                     setErrorText("App 不支持策略字段：" + key);
                     return false;
+                }
+            }
+            if (methodLayer) {
+                Object mid = payload.opt("methodId");
+                if (!(mid instanceof String) || ((String) mid).trim().isEmpty()
+                        || ((String) mid).trim().length() > 80
+                        || ((String) mid).trim().matches(".*[\\r\\n].*")) {
+                    setErrorText("v3 策略需要 1–80 字单行 methodId");
+                    return false;
+                }
+                if (payload.has("methodInstructions")) {
+                    Object mi = payload.opt("methodInstructions");
+                    if (!(mi instanceof String) || ((String) mi).trim().length() > 2000) {
+                        setErrorText("methodInstructions 必须是不超过 2000 字的字符串");
+                        return false;
+                    }
+                }
+                if (payload.has("methodModeSlots")) {
+                    Object rawSlots = payload.opt("methodModeSlots");
+                    if (!(rawSlots instanceof JSONArray)) {
+                        setErrorText("methodModeSlots 必须是含 5 个 mode 的数组");
+                        return false;
+                    }
+                    JSONArray slots = (JSONArray) rawSlots;
+                    if (slots.length() != 5) {
+                        setErrorText("methodModeSlots 必须恰好 5 项");
+                        return false;
+                    }
+                    java.util.List<String> valid = java.util.Arrays.asList("exploit", "adjacent", "explore", "probe");
+                    for (int i = 0; i < slots.length(); i++) {
+                        Object m = slots.opt(i);
+                        if (!(m instanceof String) || !valid.contains(m)) {
+                            setErrorText("methodModeSlots 含非法 mode：" + m);
+                            return false;
+                        }
+                    }
+                }
+                if (payload.has("methodTemperature")) {
+                    Object rawTemp = payload.opt("methodTemperature");
+                    if (!(rawTemp instanceof Number)
+                            || Double.isNaN(((Number) rawTemp).doubleValue())
+                            || ((Number) rawTemp).doubleValue() < 0
+                            || ((Number) rawTemp).doubleValue() > 1.5) {
+                        setErrorText("methodTemperature 必须在 0–1.5 之间");
+                        return false;
+                    }
                 }
             }
             JSONObject merged = new JSONObject((baseline == null ? engine.getSettings() : baseline).toString());
             for (String k : APPLY_KEYS) {
                 if (payload.has(k)) merged.put(k, payload.get(k));
+            }
+            if (methodLayer) {
+                for (String k : METHOD_KEYS) if (payload.has(k)) merged.put(k, payload.get(k));
             }
             engine.saveSettings(merged);
             prefs.edit().remove("lastError").apply();
@@ -498,8 +582,11 @@ final class ExperimentManager {
         synchronized (queueLock) {
             JSONArray q = readQueueLocked();
             q.put(ev);
-            while (q.length() > MAX_QUEUE) q.remove(0);
-            prefs.edit().putString("metricQueue", q.toString()).apply();
+            int dropped = 0;
+            while (q.length() > MAX_QUEUE) { q.remove(0); dropped++; }
+            SharedPreferences.Editor editor = prefs.edit().putString("metricQueue", q.toString());
+            if (dropped > 0) editor.putInt("droppedMetrics", prefs.getInt("droppedMetrics", 0) + dropped);
+            editor.apply();
         }
     }
 
@@ -508,7 +595,10 @@ final class ExperimentManager {
     }
 
     private void clearQueue() {
-        synchronized (queueLock) { prefs.edit().remove("metricQueue").apply(); }
+        synchronized (queueLock) {
+            queueRetryAttempts = 0; queueNextRetryAt = 0;
+            prefs.edit().remove("metricQueue").apply();
+        }
     }
 
     private JSONArray readQueueLocked() {
@@ -521,6 +611,8 @@ final class ExperimentManager {
 
     private void flushAsync() {
         if (!optedIn() || !hasClient()) return;
+        if (queueSize() == 0) return;
+        if (System.currentTimeMillis() < queueNextRetryAt) return;
         io.execute(this::flushBlocking);
     }
 
@@ -538,8 +630,13 @@ final class ExperimentManager {
                 for (int i = handled; i < q.length(); i++) rest.put(q.get(i));
                 prefs.edit().putString("metricQueue", rest.toString()).apply();
                 prefs.edit().remove("lastError").apply();
+                queueRetryAttempts = 0;
+                queueNextRetryAt = 0;
             } catch (Exception ex) {
                 setLastError(ex);
+                int idx = Math.min(queueRetryAttempts, QUEUE_RETRY_MS.length - 1);
+                queueRetryAttempts++;
+                queueNextRetryAt = System.currentTimeMillis() + QUEUE_RETRY_MS[idx];
             }
         }
     }

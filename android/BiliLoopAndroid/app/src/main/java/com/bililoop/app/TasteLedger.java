@@ -535,9 +535,23 @@ final class TasteLedger {
                 question = "为暂停的「" + focus.optString("label") + "」找一个真正不同的角度，分清是形式疲劳还是题材问题。";
             else question = "当前没有可信偏好：「" + focus.optString("label") + "」只是观察，做对照而不是继续押注。";
         }
+        JSONArray methodSlots = settings == null ? null : settings.optJSONArray("methodModeSlots");
+        if (roundNumber > 1 && methodSlots != null && methodSlots.length() == 5) {
+            JSONArray chosen = new JSONArray();
+            for (int i = 0; i < 5; i++) {
+                String m = methodSlots.optString(i, "adjacent");
+                // "exploit" needs an actually trusted belief; otherwise the mode cannot be implemented.
+                if ("exploit".equals(m) && trusted.isEmpty()) m = "adjacent";
+                if (!("exploit".equals(m) || "adjacent".equals(m) || "explore".equals(m) || "probe".equals(m)))
+                    m = "adjacent";
+                chosen.put(m);
+            }
+            slots = chosen;
+        }
         plan.put("modeSlots", slots);
         plan.put("question", question);
         plan.put("explorationLevel", level);
+        plan.put("methodId", settings == null ? "" : settings.optString("methodId", ""));
         if (focus != null) {
             plan.put("focusBeliefId", focus.optString("id", ""));
             plan.put("focusLabel", focus.optString("label", ""));

@@ -99,7 +99,7 @@ def main() -> int:
     try:
         srv.start()
         h = srv.ok("GET", "/health")
-        assert h["scope"] == ["strategy-update", "metrics-ingest"] and h["version"] == "0.2.0"
+        assert h["scope"] == ["strategy-update", "metrics-ingest"] and h["version"] == "0.3.0"
         assert srv.call("POST", "/v1/generate", {})[0] == 404
         assert srv.call("GET", "/v1/state")[0] == 404
         assert srv.call("POST", "/v1/snapshots", {})[0] == 404

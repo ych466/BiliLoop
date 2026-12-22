@@ -6,7 +6,7 @@
 
 欢迎关注：[https://space.bilibili.com/74110886?spm_id_from=333.1365.0.0](https://space.bilibili.com/74110886?spm_id_from=333.1365.0.0)
 
-**当前源码版本：v1.19.6（versionCode 48）** · Android 8.0+ · 推荐逻辑与记忆都在手机本地运行 · 非官方开源项目，与哔哩哔哩官方无关联。
+**当前源码版本：v1.19.7（versionCode 49）** · Android 8.0+ · 推荐逻辑与记忆都在手机本地运行 · 非官方开源项目，与哔哩哔哩官方无关联。
 
 <p>
   <img src="docs/screenshots/android-phone-v1194-gate.png" width="330" alt="BiliLoop 开始页">
@@ -184,6 +184,8 @@ Prompt 和策略改了一点点，到底有没有让推荐更好？只看自己�
 6. **故障保护。** 服务端有全局 `killSwitch`；sync 拉不到可用 assignment 或退出后会在下个安全边界恢复 baseline。App 没有网络/没有加入计划时推荐照常工作。控制面只接收策略/匿名统计，不调用 LLM、不碰 B 站、不保存你的本地上下文或 API Key。
 
 **v1.19.6 的实验状态机修复**：baseline 在任何 arm 应用前采集；每个 arm 都从进入实验前的 baseline 叠加，不再继承上一臂残留字段；未知 payload 字段会被拒绝而不会误记 exposure；回到前台满 15 分钟会重新同步，启动时会重试待发指标队列。多臂仿真、真实客户端推送与 baseline/opt-out 恢复的审计证据及剩余统计缺口见 [AB-READINESS-REVIEW-2026-12-22.md](docs/AB-READINESS-REVIEW-2026-12-22.md)。
+
+**v1.19.7 的方法实验能力（需 control-server 0.3.0 配套）**：新增 `bililoop.v3-method` framework（capability `strategy-method.v1`），可在原有 5 个 settings 之外下发受约束的 `methodId` / `methodInstructions` / `methodModeSlots` / `methodTemperature`；旧 v2 客户端自动不 eligible。客户端新增持续同步 ticker 与指标队列指数退避，溢出计数在状态中可见。服务端新增用户级 `analysis`（per-user `likesPerCompletedRound`、cluster bootstrap 95%CI、permutation p、SRM χ²）与 v3 payload 发布校验；管理 CLI/协议模板见 [方法实验手册](control-server/protocols/README.md) 与 [protocols/example-v3-method.json](control-server/protocols/example-v3-method.json)。
 
 ### 分组方式与当前进度
 
