@@ -1,0 +1,6 @@
+data/
+build/
+*.log
+.deploy/
+__pycache__/
+*.pyc

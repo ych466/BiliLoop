@@ -26,7 +26,7 @@ final class OpenAiClient {
     static JSONObject chat(JSONObject settings, JSONArray messages, JSONArray tools, double temperature) throws IOException {
         String key = settings.optString("apiKey", "").trim();
         String model = settings.optString("model", "").trim();
-        if (key.isEmpty() || model.isEmpty()) throw new IOException("请先在设置里填写 API Key 和模型名。");
+        if (key.isEmpty() || model.isEmpty()) throw new IOException("请在设置中填写 API Key 和模型名。");
         try {
             JSONObject body = new JSONObject();
             body.put("model", model);

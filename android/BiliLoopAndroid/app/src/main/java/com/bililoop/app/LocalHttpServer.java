@@ -31,15 +31,17 @@ final class LocalHttpServer {
     private static final String TAG = "BiliLoopServer";
     private final AssetManager assets;
     private final LoopEngine engine;
+    private final ExperimentManager experiment;
     private final String token;
     private final ExecutorService clients = Executors.newCachedThreadPool();
     private ServerSocket server;
     private Thread acceptThread;
     private volatile boolean running;
 
-    LocalHttpServer(AssetManager assets, LoopEngine engine) {
+    LocalHttpServer(AssetManager assets, LoopEngine engine, ExperimentManager experiment) {
         this.assets = assets;
         this.engine = engine;
+        this.experiment = experiment;
         byte[] raw = new byte[8];
         new SecureRandom().nextBytes(raw);
         StringBuilder sb = new StringBuilder();
@@ -122,7 +124,7 @@ final class LocalHttpServer {
             String supplied = headers.getOrDefault("x-bililoop-token", "");
             if (supplied.isEmpty()) supplied = qp.getOrDefault("token", "");
             if (!constantTimeEquals(supplied, token)) {
-                sendJson(s, 401, error("配对码不正确"));
+                sendJson(s, 401, error("本地会话已失效"));
                 return;
             }
 
@@ -155,7 +157,18 @@ final class LocalHttpServer {
                 int verdict = input.optInt("verdict", -1);
                 String source = input.optString("source", "button");
                 double watchedSec = input.optDouble("watchedSec", -1);
-                return engine.feedback(bvid, verdict, source, watchedSec).toString();
+                JSONObject out = engine.feedbackDeferred(bvid, verdict, source, watchedSec);
+                JSONObject justCompleted = out.optJSONObject("round");
+                boolean completed = justCompleted != null && justCompleted.optBoolean("isComplete", false);
+                try {
+                    if (experiment != null) experiment.afterFeedback(out);
+                } finally {
+                    if (completed) {
+                        engine.continueAfterCompletedFeedback();
+                        out = engine.getUiState();
+                    }
+                }
+                return out.toString();
             }
             case "/api/undo": {
                 if (!"POST".equals(method)) throw new IllegalArgumentException("只支持 POST");
@@ -230,6 +243,35 @@ final class LocalHttpServer {
                 try { cid = Long.parseLong(q.getOrDefault("cid", "0")); } catch (Exception ignored) {}
                 if (cid <= 0) throw new IllegalArgumentException("缺少 cid");
                 return engine.bili().danmaku(cid).toString();
+            }
+            case "/api/comments": {
+                if (!"GET".equals(method)) throw new IllegalArgumentException("只支持 GET");
+                String bvid = q.getOrDefault("bvid", input.optString("bvid", "")).trim();
+                int limit = 20;
+                try { limit = Integer.parseInt(q.getOrDefault("limit", "20")); } catch (Exception ignored) {}
+                return engine.getComments(bvid, Math.max(1, Math.min(20, limit))).toString();
+            }
+            case "/api/experiment/status": {
+                if (!"GET".equals(method)) throw new IllegalArgumentException("只支持 GET");
+                if (experiment == null) return new JSONObject().put("ok", false).put("error", "实验模块未启用").toString();
+                return experiment.status().toString();
+            }
+            case "/api/experiment/consent": {
+                if (!"POST".equals(method)) throw new IllegalArgumentException("只支持 POST");
+                if (experiment == null) throw new IllegalStateException("实验模块未启用");
+                return experiment.consent(input.optBoolean("agreementAccepted", false),
+                        input.optBoolean("optIn", false)).toString();
+            }
+            case "/api/experiment/optout": {
+                if (!"POST".equals(method)) throw new IllegalArgumentException("只支持 POST");
+                if (experiment == null) throw new IllegalStateException("实验模块未启用");
+                return experiment.optOut().toString();
+            }
+            case "/api/experiment/retry": {
+                if (!"POST".equals(method)) throw new IllegalArgumentException("只支持 POST");
+                if (experiment == null) throw new IllegalStateException("实验模块未启用");
+                experiment.onAppStart();
+                return experiment.status().toString();
             }
             default:
                 throw new IllegalArgumentException("未知接口：" + path);

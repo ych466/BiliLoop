@@ -1,14 +1,71 @@
 # BiliLoop Android APK · 独立手机版
 
-> 版本 **1.13.0** · 包名 `com.bililoop.app` · minSdk 26（Android 8.0+）· targetSdk 34  
-> 交付 APK：`dist/BiliLoop-1.13.0.apk`
-> SHA256：`ad6982baee581ab4e9d205a11389606ae62282aaf737587792724d41382891b6`
+> 版本 **1.16.1** · 包名 `com.bililoop.app` · minSdk 26（Android 8.0+）· targetSdk 34
+> 交付 APK：`dist/BiliLoop-1.16.1.apk`
+> SHA256：`e594fa1f97e7c159a4f5b1cc37523a1c82ce2be00c166968b5d04f1925becda4`
 
 ![BiliLoop Android 全屏竖刷（v1.12.0 粉白主刷屏）](screenshots/android-phone-v1120-pink-feed.png)
 
 <sub>[v1.12.0：粉白首屏](screenshots/android-phone-v1120-pink-gate.png) · [v1.12.0：粉白主刷屏](screenshots/android-phone-v1120-pink-feed.png) · [v1.12.0：粉白记忆](screenshots/android-phone-v1120-pink-memory.png) · [v1.12.0：粉白历史](screenshots/android-phone-v1120-pink-history.png) · [v1.12.0：设置预览](screenshots/android-v1120-pink-settings-preview.png) · [v1.12.0：加载预览](screenshots/android-v1120-pink-loading-preview.png) · [v1.12.0：粉色品牌图标](screenshots/brand-icon-v1120.png) · [v1.11.0：Clean 首屏](screenshots/android-phone-v1110-clean-gate.png) · [v1.11.0：Clean 主刷屏](screenshots/android-phone-v1110-clean-feed.png) · [v1.11.0：Clean 设置](screenshots/android-phone-v1110-clean-settings.png) · [v1.11.0：Clean 记忆](screenshots/android-phone-v1110-clean-memory.png) · [v1.11.0：Clean 历史](screenshots/android-phone-v1110-clean-history.png) · [v1.11.0：加载预览](screenshots/android-v1110-clean-loading-preview.png) · [v1.11.0：品牌图标](screenshots/brand-icon-v1110.png) · [v1.10.0：日漫旧稿](screenshots/android-phone-v1100-anime-gate.png) · [v1.9.0：纸质旧稿](screenshots/android-phone-v190-flat-gate.png) · [v1.7.3：B 站 2233 看板娘](screenshots/android-phone-v173-2233-gate.png) · [v1.7.2：二次元少女看板娘](screenshots/android-phone-v172-girl-gate.png) · [v1.7.1：二次元首屏](screenshots/android-phone-v171-gate.png) · [v1.4.7：播放时间标签](screenshots/android-phone-v147-time.png) · [v1.4.1：视频进度线](screenshots/android-phone-v141-progress.png) · [v1.4.0：点画面暂停](screenshots/android-phone-v140-pause.png) · [v1.3.3：推荐理由默认折叠](screenshots/android-phone-v133-collapsed.png) · [v1.3.2：撤回上一票](screenshots/android-phone-v132-undo.png) · [v1.3.0：预加载命中后的下一条](screenshots/android-phone-v130-swipe.png) · [v1.2.0：预取就绪时进入第 6 轮](screenshots/android-phone-v120-round6.png) · [后台预取时的首屏](screenshots/android-phone-v120-gate.png) · [真机：弹幕+高清 v1.1.2](screenshots/android-phone-danmaku-v112.png) · [v1.1.1 真机](screenshots/android-phone-danmaku.png) · [第 2 轮](screenshots/android-phone-round2.png) · [模拟器：弹幕](screenshots/android-danmaku.png) · [首屏/接入模型](screenshots/android-gate.png) · [我的 · 记忆](screenshots/android-memory.png) · [我的 · 设置](screenshots/android-settings.png) · [B 站扫码登录](screenshots/android-login.png)</sub>
 
 这是一版**不需要电脑、不需要局域网服务器**的独立 Android App。推荐引擎、B 站访问、长期记忆和界面全部在手机里运行。
+
+## v1.16.1 更新（轮次过渡 loading 修复 + prefetch 时序可观测性）
+
+- 用户反馈“异步加载还是不对劲，下一轮还是会转圈”。代码诊断：`/api/feedback` 最后一票返回时如果 prefetch 仍 `generating`，`advancePipelineLocked()` 因 `if (generating) return` 不会 promote；`prefetchOnly` 完成后会重新推进并 promote，所以不是死锁，而是**下一轮整轮生成尚未完成**时前端立刻盖了全屏 loading。旧实现还最多等 1600ms 轮询才看到“已 ready”。
+- **前端**：`applyState` 遇到 `round.isComplete` 时不再立刻 `setLoading`：给 **800ms 宽限**，期间以 **250ms** 轮询 `/api/state`；若 prefetch 在宽限内完成/promote，新轮直接出现，不显示 loading；只有仍 complete 超过 800ms 才显示原 loading，之后每 250ms 轮询，新轮到立刻 `hideLoading()+buildRound`。新增 `loadingShownForRound` 防止重复显示/错误覆盖；error 分支重置。`ensurePolling(intervalMs)` 改为可切换间隔，stop 时清 `pollIntervalMs`。`setLoading` 取消未触发的 grace timer。
+- **后端可观测性**（不改生成逻辑/内容）：`reflectAndPrefetch` 一开始就把 `prefetch` 写成 `{status:"generating", phase:"reflecting", startedAt}`，reflect 完成写 `phase:"generating", reflectMs`，生成完成写 `finishedAt, reflectMs, generateMs, phase:"done"`；失败写 `phase:"failed"`。`prefetchOnly` 路径同步写 phase/generateMs。`/api/state.prefetch` 新增 `phase, startedAt, finishedAt, reflectMs, generateMs`。这样下次连机可区分“reflect 慢/生成慢/ready 后前端慢”。
+- **验证**：`node --check`；Playwright `test-round-loading.py` 通过——ready on 2nd state poll（宽限内）loading 全程不出现；ready on 6th poll（超宽限）loading 出现且新轮到达后隐藏并 build 新轮；旧 `test-preload.py` / `test-gesture-player.py` 回归全 PASS；构建成功。**真机验证待手机上线**（本轮 adb 全程 offline，未安装/未实测，不声称已验证）。
+
+## v1.16.0 更新（播放器重做为手势优先 + 横屏全屏）
+
+- 用户批评 v1.15“把 −10s/▶/+10s/进度条直接摆在画面上，不像正常播放器”，并要求先调研优酷：点中间暂停、点左右/长按快进快退、横屏视频可横过来播放。调研记录：[PLAYER-UX-RESEARCH.md](PLAYER-UX-RESEARCH.md)。
+- **调研结论**：优酷 v11.0.60/v11.0.67 更新日志有“长按快退可在全屏播放-更多面板开启”“长按倍速可自定义”；体验文章写长按画面 3×、松手回原速；左右分区（左退右进）的公开明确描述是腾讯视频，优酷旧版为任意位置快进 3×。本版按用户要求用左右分区，但沿用优酷式 3×/松手恢复。
+- **删除常驻 UI**：slide 模板不再有 `.player-controls` 的 −10s/❚❚/+10s 常驻按钮和常驻进度条；正常播放时画面干净（`docs/screenshots/android-phone-v1160-clean.png`）。
+- **手势状态机**（`app.js`，pointerdown/move/up/cancel + `touch-action: pan-y`，不拦竖直 feed 滑动）：
+  - 中心 tap（stage 35%–65%）→ `togglePlayback`：暂停显示居中大 ▶ + dock；再 tap 恢复；播放中 dock 2.6 秒自动隐藏；
+  - 左/右 tap → ±10 秒 seek，短暂居中胶囊 `« 后退10秒` / `» 快进10秒 · 目标时间`；
+  - 长按右（360ms）→ `BiliApp.setPlaybackSpeed('3')` 真 3× 快进，松手 `'1'` 恢复；暂停中长按会临时预览后回暂停；
+  - 长按左 → 暂停 + 每 140ms 按 3× 回退 `seekTo`（约 3 秒内容/秒），松手恢复原播放状态；居中胶囊实时显示 `« 3× 快退中 · 0:30`；
+  - 水平拖动 → 居中预览目标时间，松手 seek（不改原生播放状态）；dock 滑块仍可拖，改完 seek；
+  - 手势反馈/中央 ▶ 用 `position: fixed; top:50%` 锚在屏幕中心（PlayerView 全屏 fit 的几何中心），不再压在视频上边缘；
+  - 反馈停留位置：手势胶囊居中，未使用常驻按钮。
+- **横屏全屏**：`MainActivity.Player.Listener.onVideoSizeChanged(VideoSize)` 换算旋转后通知 JS `videoSize "WxH"`；只有 `w>h` 才在临时 dock 显示「横屏」按钮（竖屏视频隐藏）。点击后 `BiliApp.enterLandscape` → `setRequestedOrientation(SENSOR_LANDSCAPE)` + 沉浸式隐藏系统栏；CSS `html.landscape-player` 隐藏 topbar/meta/actions，只保留当前 slide 的 root `.stage/.video-shell` 铺满。返回键由 JS `onAndroidBack` 先 `exitLandscape`（`landscapeMode` → false），不退出 App、不重建 WebView、不重置当前视频。横屏/退出后若为暂停态会恢复中央 ▶ 与 dock；播放态退出保持干净。截图：[landscape paused](screenshots/android-phone-v1160-landscape-paused.png) · [landscape clean](screenshots/android-phone-v1160-landscape-clean.png)。
+- **保留** v1.15 评论面板/评论 API、v1.14 预加载修复、watch 累计（seek 不刷观看证据；长按快退期间的陈旧 progress 被忽略）。`setPlaybackSpeed`/`enterLandscape`/`exitLandscape` 都为 native bridge。
+- **验证**：Playwright mock（`test-gesture-player.py`）全部 PASS：初始 dock 隐藏；中心 pause/resume + dock 2.6s 自动隐藏；左右 tap ±10s；长按右 3×→1×；长按左递减 seek→resume；水平拖动 preview→seek；dock slider→150000；横屏按钮只在 1920×1080 显示且 enter/exit；竖屏 1080×1920 隐藏；评论关闭 resume。`node --check`/build 成功。
+  - 真机 code34（Redmi K40）：`videoSize 1920x1080 bvid=BV1PC4H6qEcN`，初始干净；中心 tap `paused bvid=...`，居中 ▶ + dock（0:08/2:51、`横屏`）；恢复 `resumed`；右 tap `seekTo 23106 dur169966`，左 tap `13414`；长按右 `playbackSpeed rate=3.0`→松手 `rate=1.0`；长按左 `paused`→seek `33926→33506→…→29306`→`resumed`；横滑松手 `seekTo 96727`（1:36）；横屏 `landscapeFullscreen on`，横屏内点中心 `resumed`，返回 `landscapeFullscreen off` 回竖屏；手势测试期间状态 round28 `[1,None,None,None,None]`、prefetch ready。另做安全竖直滚动验证：在 stage 上拖 100px 页面整体上移、拖回原位松手 snap 回同一条、状态未变，证明 `touch-action: pan-y` 保留 feed 上滑，不误触 dislike；竖直拖动时立即隐藏 dock/提示避免闪动。随后用户自己对第2条点了不喜欢，最终安装后状态 `[1,0,None,None,None]`、prefetch ready（自动进入第3条 BV1FNUxz1Eh6 横屏播放），我的手势测试未新增投票。
+
+## v1.15.0 更新（播放器拖动进度条 + 前进后退 + 评论区）
+
+- 用户反馈“播放器拖动进度条、前进后退啥的都没有，评论区也没有”。这版补齐：**可拖动进度条、−10s/+10s、播放/暂停按钮、评论入口和评论底部面板**。
+- **原生 seek 桥接**：`MainActivity.PlayerBridge.seekTo(ms)` 调 ExoPlayer `player.seekTo`（0..duration clamp），UI 线程执行，并写 `seekTo bvid=... pos=... dur=...` 日志；前端 JS 用当前进度 + delta 调它。
+- **播放器 UI**：slide 模板新增 `.player-controls`：`−10s / 粉色圆形 ▶或❚❚ / +10s` 三个半透明深色圆按钮、24px 高的可拖动 range 进度条（粉色填充白 thumb）；时间标签在右上显示 `当前/总长`。`html.native.video-ready .player-controls` 才显示，避免加载态遮挡。
+- **进度同步**：`onNativeProgress` 更新当前 ms，`danmakuFrame` 每帧 `updateProgressUi` 更新 slider value/`--progress` 和时间；拖动（input）时暂停 UI 回写只预览目标时间，change 时 `seekPlayerTo(ms)` 真正 seek，同时重置弹幕时钟/下一弹幕位置；点击 `−10s/+10s` 直接 `seekPlayerTo(currentPositionMs + delta)`，中央按钮复用 `togglePlayback` 并随 playing 事件切 ▶/❚❚。
+- **观看信号防作弊**：`recordWatched` 从“最大播放位置”改为“连续播放增量累计（delta≤2000ms）”，seek 的大跳不累计；`watchedSecFor` 返回真实累计观看秒数，避免拖到片尾把 watchRatio 刷满。
+- **评论后端**：新增 `LoopEngine.getComments(bvid, limit)`——按 bvid 从最近 rounds 的 item 找 aid（不信任 JS 传来的大整数），调 `BiliClient.comments()`（B 站 `x/v2/reply`，top-level 前 20）；`LocalHttpServer` 新增 `GET /api/comments?bvid=&limit=20`。
+- **评论区 UI**：slide byline 行新增「评论」按钮；点击打开底部 `#commentSheet`（白底粉白 header、关闭/点遮罩/返回键关闭、自动暂停并在关闭后恢复）；`loadComments` 请求真实接口，有加载/空/失败重试状态；每条显示首字圆头像、昵称、点赞数和正文（textContent 防注入）；`commentVideoTitle` 显示当前视频标题，列表显示“评论 · 显示前 N 条”。
+- **真机验证**：最终 code33 安装成功。真实视频 `BV1Ur1pzkEKt`（119.7s）：
+  - 点 `+10s` → logcat `seekTo pos=33481 dur=119700`；点 `−10s` → `pos=24290`；
+  - 从约 20% 拖到 62% → `seekTo pos=74520`；暂停态截图时间 1:15/2:00、thumb 62%、中央 ▶；再点恢复播放；
+  - 点评论 → `/api/comments?bvid=BV1Ur1pzkEKt` 200，返回 13 条真实评论（昵称/正文/likes），面板正常显示；返回键关闭评论后视频恢复；状态第28轮 `[null×5]`、prefetch29 ready，无投票。
+  - Playwright mock：真实 app.js/HTML/CSS + mock BiliApp/API——拖到 50% 发 `seekTo('150000')` 且时间 2:30/5:00；progress=120000 +10s→130000、−10s→120000；播放/暂停图标；评论请求返回3条并渲染、关闭后 resume——全部 PASS。`node --check` 通过。截图：[controls](screenshots/android-phone-v1150-player-controls.png) · [seek paused](screenshots/android-phone-v1150-seek-paused.png) · [comments](screenshots/android-phone-v1150-comments.png)。
+
+## v1.14.0 更新（无缝切换：跨轮首条预热 + 预加载竞态修复）
+
+- 用户反馈“下一个视频/下一轮切换不够无缝，怀疑预加载不完整”。定位到三个实际问题：
+  1. `state.prefetch` 只暴露 modes/titles/topics/ages/hot/critic，**不暴露下一轮首条的 bvid/cid/aid**，前端无法 preload；
+  2. `activateSlide` 只预热 `items[index+1]`，第5条时没有 next，**不预热下一轮首条**；可播期间 `stopPolling()`，prefetch 变 ready 时前端也不知道；
+  3. `MainActivity.requestPreload` 每次请求新预加载都会 `prefetchedUrls.clear()`；`playNative` 在后台线程读取 prefetched URL，若下一条预热在读取前开始，会清掉当前视频的 URL→错过 hit→重解析 URL，造成额外停顿（同轮也可能出现）。
+- **修复**：
+  - `LoopEngine.getUiStateLocked` 的 prefetch 对象新增 `firstItem`（仅首条：bvid/cid/aid/title/durationSec），status ready 时前端可预热；不改生成/校验逻辑。
+  - `app.js` 新增 `ensureNextRoundPrefetch`：只有当前是最后一条时，若 prefetch ready → 调 `BiliApp.preloadVideo(firstItem)`；若 generating/尚未创建 → 立即 `refresh()` 一次 + 每 1.5s 本地状态轮询，ready 即预热；离开最后一条/开始新轮/loading 时 `stopNextRoundWatch()`，key 去重不重复请求。
+  - `MainActivity.requestPreload` 删除 `prefetchedUrls.clear()`，改为 map 最多保留 12 个 key，超出时清理非当前 key；`playNative` 的 hit 不再被下一条预热抢清。
+  - 同轮下一条预热维持：视频 2.5MB + 音频 600KB 首段写入 Media3 SimpleCache，URL 命中复用；跨轮首条使用同一机制。
+- **验证**：
+  - `node --check app.js` 通过；构建成功。
+  - Playwright 用真实 app.js/HTML/CSS + mock `BiliApp`/`/api/state`/`/api/feedback`，从第1条滑到第5条：两条路径都 PASS——① prefetch 已 ready：激活第5条立即 `preloadVideo(NEXT26_0,9001,8001)`；② prefetch generating → watcher 轮询 ready 后自动 `preloadVideo(NEXT26_0,9001,8001)`。同时验证每条激活都 preload 下一条。
+  - 真机安装 v1.14.0 code32 成功；第27轮 `[0,0,null,null,null]`，prefetch28 从 generating → ready，`/api/state.prefetch.firstItem` 返回 `BV1Ur1pzkEKt / cid 43954866412 / aid 117685744638304 / 120s`。**未投票**，所以完整的真机跨轮计时留给用户自然刷完一轮后观察；真实 app.js 行为已由 mock 覆盖。当前真机生成结果与旧历史保留。
+  - 已知剩余：如果 LLM 生成本身在用户看完一轮前没 ready，仍会等 loading（生成延迟不是预热能解决）；此次解决的是 prefetch 已 ready 时跨轮首条的预热/URL 复用与 ready 通知，以及 URL-map 竞态。
 
 ## v1.13.0 更新（算法 v2 · 证据账本 → 信念 → 动态预算 → 记忆 v2）
 
@@ -270,11 +327,11 @@
   - `bili_video_detail`：新增 **章节**（`view_points`）和 **字幕摘录**（WBI player info + subtitle JSON；B 站要求登录后才能看到 CC 字幕）；
   - `bili_account_context(kind=history)`：登录后的只读**观看历史**，与 `favorites` 一样不进入最终推荐池。
 - 已登录与不登录的差别：不登录时可搜索/播放/记忆；登录后可读收藏夹+历史、字幕摘录和更高清晰度。
-- 直接覆盖安装 v1.13.0 即可（相同包名/签名，versionCode 31），不会丢设置、B 站登录、轮次或记忆（memory traits 会在首次启动由代码重建为 compact belief 视图）。
+- 直接覆盖安装 v1.16.1 即可（相同包名/签名，versionCode 35），不会丢设置、B 站登录、轮次或记忆（memory traits 会在首次启动由代码重建为 compact belief 视图）。
 
 ## 安装
 
-1. 把 `BiliLoop-1.13.0.apk` 发到 Android 手机（Android 8.0 及以上）。
+1. 把 `BiliLoop-1.16.1.apk` 发到 Android 手机（Android 8.0 及以上）。
 2. 在手机上点开 APK，允许“安装未知应用”后安装。
 3. 打开 **BiliLoop**。
 
@@ -358,7 +415,7 @@ API Key 存在应用私有文件中，不进日志；目前未接 Android Keysto
 5. 历史页显示第 1 轮 5 条结果与学到内容；设置页“测试模型连接”显示“连接成功”。
 6. 账号页生成 B 站登录二维码、轮询并显示“等待扫码”正常。
 7. App 重启后轮次、记忆、Cookie 保留。
-8. Android 14 的 release APK 通过真实触摸：启动 → 重新检查 → 开始刷 → 原生视频播放。  
+8. Android 14 的 release APK 通过真实触摸：启动 → 重新检查 → 开始刷 → 原生视频播放。
 9. **v1.1 增量验证**（debug + 真实 B 站接口）：
    - 用真实 DeepSeek + B 站 API 生成第 1 轮 5 条（含 probe 配额）；
    - `/api/danmaku` 对第 4 条返回 10 KB 压缩弹幕数据并解码成功，页面同时出现多条弹幕、随播放进度从右向左移动（[截图](screenshots/android-danmaku.png)）；
@@ -398,6 +455,10 @@ API Key 存在应用私有文件中，不进日志；目前未接 Android Keysto
 30. **v1.11.0 真机验证**：v2 签名/versionCode 29 安装成功；Clean UI 首屏/主刷屏/设置/记忆/历史真机截图；Playwright 精确 393×873 `docScroll=393`、`gateInner=423`、`gateBottom=648`、`sheet/bodyScroll=393`、spinner display=block；状态第22轮 `[1,0,null,null,null]`、prefetch23 ready；用户已评前两条，未新增投票。
 31. **v1.12.0 真机验证**：v2 签名/versionCode 30 安装成功；B站粉白 Clean 骨架，粉色品牌图标/按钮/active/喜欢；首屏 64px 圆头像气泡、我的 32px 头像、加载 92px Q 版；Playwright 精确 393×873 `docScroll=393`、`gateInner=511`、`gateBottom=692`、`sheet/bodyScroll=393`、spinner display=block；真机粉白首屏（冷启动）、主刷屏、记忆、历史截图；当前第23轮 `[null×5]`、prefetch24 generating；未新增投票。
 32. **v1.13.0 真机验证**：code31 安装成功；旧 memory 24 traits → 4 条代码 belief 视图（算法与骑手 candidate；规则沙盒 parked；惊悚短片/日本制造造假 watch），beliefVersion=2、openQ3/tips5/nextQ4，旧历史23轮保留；离线 harness 40/40；无损失效旧 prefetch 后新 prompt 93s 生成 prefetch25 ready，最终 mode balanced，round24 未动，未新增投票。
+33. **v1.14.0 真机验证**：code32 安装成功；node --check 通过；Playwright mock 两场景 PASS（prefetch ready-now/ generating→ready 时第5条均 preload 下一轮 firstItem；同轮每条 preload 下一条）；真机 round27 [0,0,null,null,null]、prefetch28 ready 且 state.prefetch.firstItem=bvid BV1Ur1pzkEKt/cid 43954866412/aid 117685744638304；未投票。
+34. **v1.15.0 真机验证**：code33 安装成功；真实视频 BV1Ur1pzkEKt（119.7s）+10s/-10s/拖到62% logcat seekTo=33481/24290/74520；暂停截图1:15/2:00、▶、thumb62%；/api/comments 返回13条真实评论、面板展示并用返回键关闭恢复；状态round28 [null×5]、prefetch29 ready，无投票；Playwright mock 全部 PASS。
+35. **v1.16.0 真机验证**：code34，Redmi K40 横屏视频 BV1PC4H6qEcN（1920x1080，169966ms）；初始干净无按钮；中心 tap paused/resumed、中央 ▶+dock；右 tap seekTo 23106、左 tap 13414；长按右 playbackSpeed 3.0→1.0；长按左 paused+递减 seekTo 33926→…→29306→resumed；横滑松手 seekTo 96727；横屏 landscapeFullscreen on→横屏内点中心 resumed→返回 landscapeFullscreen off；竖直拖100px页面移动、拖回snap原条且状态不变。最终状态 round28 [1,0,None,None,None]（用户期间自己点了第2条不喜欢），本人手势测试未新增投票。
+36. **v1.16.1 轮次 loading**：node check + build 成功（hash e594...）；Playwright test-round-loading：宽限内 ready loading 全程未出现，超过宽限才显示且新轮到后隐藏/build（2/2 PASS）；旧 preload/gesture mock 回归 PASS；手机全程 offline，**未安装、未真机验证**；等连机看 /api/state.prefetch 的 phase/reflectMs/generateMs。
 
 未能在没有你的手机的情况下验证：
 
@@ -427,7 +488,7 @@ cd <repo>\bili-rec
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-android.ps1
 ```
 
-构建脚本会使用 `bili-rec/.android` 下的本地 JDK17 / Gradle 8.7 / Android SDK，并把签名后的 APK 复制到 `dist/BiliLoop-1.13.0.apk`。
+构建脚本会使用 `bili-rec/.android` 下的本地 JDK17 / Gradle 8.7 / Android SDK，并把签名后的 APK 复制到 `dist/BiliLoop-1.16.1.apk`。
 
 主要文件：
 

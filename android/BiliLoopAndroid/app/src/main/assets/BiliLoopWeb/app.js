@@ -27,6 +27,10 @@
   const isNative = !!(window.BiliApp && typeof window.BiliApp.playVideo === 'function');
   if (isNative) document.documentElement.classList.add('native');
   const danmakuLayer = document.getElementById('danmakuLayer');
+  const commentSheet = document.getElementById('commentSheet');
+  const commentList = document.getElementById('commentList');
+  const commentVideoTitle = document.getElementById('commentVideoTitle');
+  const closeCommentsBtn = document.getElementById('closeComments');
 
   let token = '';
   try {
@@ -48,6 +52,11 @@
   let roundNumber = 0;
   let items = [];
   let pollTimer = 0;
+  let pollIntervalMs = 0;
+  let loadingGraceTimer = 0;
+  let loadingShownForRound = 0;
+  let nextRoundWatchTimer = 0;
+  let nextRoundPrefetchAsked = '';
   let pollInFlight = false;
   let generateRequestInFlight = false;
   let scrollTimer = 0;
@@ -58,6 +67,14 @@
   let nativeIsPlaying = false;
   let userPaused = false;
   let activeProgressFill = null;
+  let activeProgressSlider = null;
+  let currentPositionMs = 0;
+  let progressDragging = false;
+  let playerDockTimer = 0;
+  let gestureHideTimer = 0;
+  let playerGesture = null;
+  let landscapeMode = false;
+  let activeVideoLandscape = false;
   let activeDurationSec = 0;
   let activeTimeLabel = null;
   let lastTimeSecond = -1;
@@ -67,6 +84,8 @@
   let qrPollTimer = 0;
   let currentQrKey = '';
   let nativePlayingBvid = '';
+  let commentsOpen = false;
+  let commentFetchSeq = 0;
   let settingsBusy = false;
   let undoInFlight = false;
   let danmakuItems = [];
@@ -90,7 +109,7 @@
       const txt = await res.text();
       try { data = txt ? JSON.parse(txt) : null; } catch (_) { /* non-JSON error */ }
       if (!res.ok) {
-        const msg = (data && data.error) ? data.error : ('网络请求失败（' + res.status + '）');
+        const msg = (data && data.error) ? data.error : ('请求失败（' + res.status + '）');
         const err = new Error(msg);
         err.status = res.status;
         throw err;
@@ -108,15 +127,21 @@
 
   function recordWatched(bvid, ms) {
     if (!bvid || !isFinite(ms) || ms < 0) return;
-    const rec = watchByBvid[bvid] || (watchByBvid[bvid] = { maxMs: 0 });
-    if (ms > rec.maxMs) rec.maxMs = ms;
+    const rec = watchByBvid[bvid] || (watchByBvid[bvid] = { lastMs: null, watchedMs: 0 });
+    if (rec.lastMs !== null) {
+      const delta = ms - rec.lastMs;
+      // Normal playback ticks are ~250ms. A large forward jump is a seek and
+      // must NOT count as "watched" evidence.
+      if (delta > 0 && delta <= 2000) rec.watchedMs = (rec.watchedMs || 0) + delta;
+    }
+    rec.lastMs = ms;
   }
 
   function watchedSecFor(item) {
     if (!isNative || !item) return null;
     const rec = watchByBvid[item.bvid];
     if (!rec) return null;
-    return Math.max(0, Math.round(rec.maxMs / 1000));
+    return Math.max(0, Math.round((rec.watchedMs || 0) / 1000));
   }
 
   function showPlaybackHint(text) {
@@ -128,6 +153,66 @@
     playbackHintTimer = setTimeout(() => el.classList.remove('show'), 900);
   }
 
+  function showPlayerDock(autoHideMs = 2800) {
+    clearTimeout(playerDockTimer);
+    playerDockTimer = 0;
+    document.querySelectorAll('.player-dock.show').forEach((d) => d.classList.remove('show'));
+    const slide = slideAt(activeIndex);
+    const dock = slide && slide.querySelector('.player-dock');
+    if (!dock) return;
+    dock.classList.add('show');
+    if (autoHideMs > 0) {
+      playerDockTimer = setTimeout(() => {
+        playerDockTimer = 0;
+        if (nativeIsPlaying && !playerGesture) dock.classList.remove('show');
+      }, autoHideMs);
+    }
+  }
+
+  function hidePlayerDock() {
+    clearTimeout(playerDockTimer);
+    playerDockTimer = 0;
+    document.querySelectorAll('.player-dock.show').forEach((d) => d.classList.remove('show'));
+  }
+
+  function showPlayerGesture(icon, label, ms = 750) {
+    const slide = slideAt(activeIndex);
+    const g = slide && slide.querySelector('.player-gesture');
+    if (!g) return;
+    const iconNode = g.querySelector('.player-gesture-icon');
+    const labelNode = g.querySelector('.player-gesture-label');
+    if (iconNode) iconNode.textContent = icon || '';
+    if (labelNode) labelNode.textContent = label || '';
+    clearTimeout(gestureHideTimer);
+    gestureHideTimer = 0;
+    g.classList.add('show');
+    if (ms > 0) {
+      gestureHideTimer = setTimeout(() => {
+        g.classList.remove('show');
+        gestureHideTimer = 0;
+      }, ms);
+    }
+  }
+
+  function hidePlayerGesture() {
+    clearTimeout(gestureHideTimer);
+    gestureHideTimer = 0;
+    document.querySelectorAll('.player-gesture.show').forEach((g) => g.classList.remove('show'));
+  }
+
+  function showCenterGlyph(glyph) {
+    document.querySelectorAll('.player-center-state.show').forEach((c) => c.classList.remove('show'));
+    const slide = slideAt(activeIndex);
+    const center = slide && slide.querySelector('.player-center-state');
+    if (!center) return;
+    center.textContent = glyph || '▶';
+    center.classList.add('show');
+  }
+
+  function hideCenterGlyph() {
+    document.querySelectorAll('.player-center-state.show').forEach((c) => c.classList.remove('show'));
+  }
+
   function togglePlayback() {
     if (!isNative || !started) return;
     if (!document.documentElement.classList.contains('video-ready')) return;
@@ -135,13 +220,374 @@
       if (nativeIsPlaying) {
         userPaused = true;
         window.BiliApp.pauseVideo();
-        showPlaybackHint('已暂停 · 点画面继续');
+        hidePlayerGesture();
+        showCenterGlyph('▶');
+        showPlayerDock(0);
       } else {
         userPaused = false;
         window.BiliApp.resumeVideo();
-        showPlaybackHint('继续播放');
+        hideCenterGlyph();
+        showPlayerGesture('▶', '继续播放', 650);
+        showPlayerDock(2600);
       }
     } catch (_) {}
+  }
+
+  function clampPositionMs(ms) {
+    let t = Math.max(0, Number(ms) || 0);
+    if (activeDurationSec > 0) t = Math.min(t, activeDurationSec * 1000);
+    return t;
+  }
+
+  function updateProgressUi(ms) {
+    if (activeDurationSec <= 0) return;
+    const t = clampPositionMs(ms);
+    const fraction = t / (activeDurationSec * 1000);
+    if (activeProgressSlider) {
+      if (!progressDragging) activeProgressSlider.value = String(Math.round(fraction * 1000));
+      activeProgressSlider.style.setProperty('--progress', (fraction * 100).toFixed(2) + '%');
+    }
+    if (activeTimeLabel) {
+      const sec = Math.min(activeDurationSec, Math.floor(t / 1000));
+      if (sec !== lastTimeSecond || progressDragging) {
+        lastTimeSecond = sec;
+        activeTimeLabel.textContent = formatClock(sec) + ' / ' + formatClock(activeDurationSec);
+      }
+    }
+  }
+
+  function applySeekPosition(t, holdPaused) {
+    t = clampPositionMs(t);
+    currentPositionMs = t;
+    const item = items[activeIndex];
+    if (item) {
+      const rec = watchByBvid[item.bvid];
+      if (rec) rec.lastMs = t; // subsequent normal ticks continue accumulating from here
+    }
+    clearDanmakuNodes();
+    danmuCurrentMs = t;
+    danmuClockBaseMs = t;
+    danmuClockBaseWall = performance.now();
+    danmuClockRunning = holdPaused ? false : nativeIsPlaying;
+    danmuNextIndex = 0;
+    while (danmuNextIndex < danmakuItems.length &&
+           (Number(danmakuItems[danmuNextIndex].time) || 0) * 1000 < t - 100) danmuNextIndex++;
+    try { window.BiliApp.seekTo(String(Math.round(t))); } catch (_) {}
+    updateProgressUi(t);
+    return t;
+  }
+
+  function seekPlayerTo(ms, holdPaused) {
+    if (!isNative || activeIndex < 0 || activeDurationSec <= 0) return currentPositionMs;
+    return applySeekPosition(ms, !!holdPaused);
+  }
+
+  function jumpPlayback(deltaSec) {
+    if (!isNative || activeIndex < 0 || activeDurationSec <= 0) return;
+    const t = seekPlayerTo(currentPositionMs + deltaSec * 1000);
+    showPlayerGesture(deltaSec > 0 ? '»' : '«',
+      (deltaSec > 0 ? '快进 ' : '后退 ') + Math.abs(deltaSec) + ' 秒 · ' + formatClock(Math.floor(t / 1000)), 800);
+  }
+
+  function stageSideAt(clientX, stage) {
+    const rect = stage.getBoundingClientRect();
+    const f = (clientX - rect.left) / Math.max(1, rect.width);
+    if (f < 0.35) return -1;
+    if (f > 0.65) return 1;
+    return 0;
+  }
+
+  function clearGestureTimers(g) {
+    if (!g) return;
+    if (g.longPressTimer) { clearTimeout(g.longPressTimer); g.longPressTimer = 0; }
+    if (g.rewindTimer) { clearInterval(g.rewindTimer); g.rewindTimer = 0; }
+  }
+
+  function beginPlayerGesture(e, stage, index) {
+    if (!isNative || index !== activeIndex || playerGesture) return;
+    if (e.target && e.target.closest && e.target.closest('.player-dock')) return;
+    if (!document.documentElement.classList.contains('video-ready')) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const rect = stage.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const g = {
+      pointerId: e.pointerId, index, stage,
+      startX: e.clientX, startY: e.clientY, startAt: performance.now(),
+      side: stageSideAt(e.clientX, stage), mode: 'pending',
+      longPressTimer: 0, rewindTimer: 0, scrubTargetMs: currentPositionMs,
+      wasPlaying: nativeIsPlaying, speedApplied: false,
+    };
+    playerGesture = g;
+    if (g.side !== 0) {
+      g.longPressTimer = setTimeout(() => { startLongPress(g); }, 360);
+    }
+  }
+
+  function startLongPress(g) {
+    if (playerGesture !== g || g.mode !== 'pending') return;
+    g.longPressTimer = 0;
+    if (g.side === 0) return;
+    g.mode = 'longpress';
+    g.longPressStartAt = performance.now();
+    g.longPressStartPos = currentPositionMs;
+    g.wasPlaying = nativeIsPlaying;
+    hidePlayerDock();
+    hideCenterGlyph();
+    hidePlayerGesture();
+    if (g.side > 0) {
+      g.speedApplied = true;
+      try { window.BiliApp.setPlaybackSpeed('3'); } catch (_) {}
+      if (!g.wasPlaying) { try { window.BiliApp.resumeVideo(); } catch (_) {} }
+      showPlayerGesture('»', '3× 快进中', 0);
+    } else {
+      if (g.wasPlaying) { try { window.BiliApp.pauseVideo(); } catch (_) {} }
+      g.rewindTimer = setInterval(() => {
+        if (playerGesture !== g || g.mode !== 'longpress') return;
+        const elapsed = performance.now() - g.longPressStartAt;
+        const target = clampPositionMs(g.longPressStartPos - elapsed * 3);
+        applySeekPosition(target, true);
+        showPlayerGesture('«', '3× 快退中 · ' + formatClock(Math.floor(target / 1000)), 0);
+      }, 140);
+      showPlayerGesture('«', '3× 快退中 · ' + formatClock(Math.floor(currentPositionMs / 1000)), 0);
+    }
+  }
+
+  function finishLongPress(g) {
+    if (!g) return;
+    clearGestureTimers(g);
+    if (g.side > 0) {
+      if (g.speedApplied) {
+        try { window.BiliApp.setPlaybackSpeed('1'); } catch (_) {}
+        g.speedApplied = false;
+      }
+      if (!g.wasPlaying) {
+        // Long-pressing while paused previews at 3x, then returns to paused.
+        try { window.BiliApp.pauseVideo(); } catch (_) {}
+        showCenterGlyph('▶');
+      }
+      showPlayerGesture('»', '恢复 1×', 650);
+    } else {
+      if (g.wasPlaying) {
+        try { window.BiliApp.resumeVideo(); } catch (_) {}
+      } else {
+        showCenterGlyph('▶');
+      }
+      showPlayerGesture('«', '已快退到 ' + formatClock(Math.floor(currentPositionMs / 1000)), 850);
+    }
+  }
+
+  function cancelPlayerGesture() {
+    const g = playerGesture;
+    if (!g) return;
+    clearGestureTimers(g);
+    if (g.mode === 'longpress') finishLongPress(g);
+    playerGesture = null;
+    progressDragging = false;
+    hidePlayerGesture();
+  }
+
+  function updateScrubFromPointer(g, clientX) {
+    const rect = g.stage.getBoundingClientRect();
+    const dx = clientX - g.startX;
+    const target = clampPositionMs(g.scrubStartMs + (dx / Math.max(1, rect.width)) * activeDurationSec * 1000);
+    g.scrubTargetMs = target;
+    showPlayerGesture('↔', formatClock(Math.floor(target / 1000)) + ' / ' + formatClock(activeDurationSec), 0);
+  }
+
+  function onGesturePointerMove(e) {
+    const g = playerGesture;
+    if (!g || e.pointerId !== g.pointerId) return;
+    const dx = e.clientX - g.startX, dy = e.clientY - g.startY;
+    if (g.mode === 'pending') {
+      if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+        if (g.longPressTimer) { clearTimeout(g.longPressTimer); g.longPressTimer = 0; }
+        g.mode = 'scrub';
+        g.scrubStartMs = currentPositionMs;
+        g.scrubTargetMs = currentPositionMs;
+        progressDragging = true;
+        hidePlayerDock();
+        hideCenterGlyph();
+        updateScrubFromPointer(g, e.clientX);
+      } else if (Math.abs(dy) > 12) {
+        if (g.longPressTimer) { clearTimeout(g.longPressTimer); g.longPressTimer = 0; }
+        g.mode = 'scroll';
+        hidePlayerDock();
+        hidePlayerGesture();
+      }
+    } else if (g.mode === 'scrub') {
+      updateScrubFromPointer(g, e.clientX);
+    }
+  }
+
+  function onGesturePointerUp(e) {
+    const g = playerGesture;
+    if (!g || e.pointerId !== g.pointerId) return;
+    clearGestureTimers(g);
+    const dx = e.clientX - g.startX, dy = e.clientY - g.startY;
+    const elapsed = performance.now() - g.startAt;
+    playerGesture = null;
+    if (g.mode === 'longpress') {
+      finishLongPress(g);
+      return;
+    }
+    if (g.mode === 'scrub') {
+      progressDragging = false;
+      const t = seekPlayerTo(g.scrubTargetMs);
+      showPlayerGesture('↔', '已定位到 ' + formatClock(Math.floor(t / 1000)), 750);
+      showPlayerDock(nativeIsPlaying ? 2600 : 0);
+      return;
+    }
+    if (g.mode === 'pending' && Math.abs(dx) < 12 && Math.abs(dy) < 12 && elapsed < 600) {
+      if (g.side === 0) {
+        togglePlayback();
+      } else {
+        jumpPlayback(g.side > 0 ? 10 : -10);
+        showPlayerDock(nativeIsPlaying ? 2600 : 0);
+      }
+    }
+  }
+
+  function onGesturePointerCancel(e) {
+    const g = playerGesture;
+    if (!g || e.pointerId !== g.pointerId) return;
+    clearGestureTimers(g);
+    if (g.mode === 'longpress') {
+      finishLongPress(g);
+    } else if (g.mode === 'scrub') {
+      progressDragging = false;
+      updateProgressUi(currentPositionMs);
+    }
+    playerGesture = null;
+    hidePlayerGesture();
+  }
+
+  function updateRotateButton() {
+    const slide = slideAt(activeIndex);
+    const btn = slide && slide.querySelector('.player-rotate');
+    if (!btn) return;
+    btn.classList.toggle('hidden', !activeVideoLandscape);
+    btn.textContent = landscapeMode ? '退出横屏' : '横屏';
+    btn.setAttribute('aria-label', landscapeMode ? '退出横屏全屏' : '横屏全屏');
+  }
+
+  function onNativeVideoSize(message) {
+    const m = /^(\d+)x(\d+)$/.exec(String(message || '').trim());
+    if (!m) return;
+    const w = Number(m[1]), h = Number(m[2]);
+    activeVideoLandscape = w > 0 && h > 0 && w > h;
+    updateRotateButton();
+  }
+
+  function toggleLandscapeVideo() {
+    if (!isNative || activeIndex < 0) return;
+    if (landscapeMode) { exitLandscapeVideo(); return; }
+    if (!activeVideoLandscape) { showToast('竖屏视频不支持横屏'); return; }
+    landscapeMode = true;
+    hidePlayerGesture();
+    hideCenterGlyph();
+    document.documentElement.classList.add('landscape-player');
+    try {
+      window.BiliApp.enterLandscape();
+    } catch (_) {
+      landscapeMode = false;
+      document.documentElement.classList.remove('landscape-player');
+      showToast('无法进入横屏');
+      return;
+    }
+    updateRotateButton();
+    setTimeout(() => {
+      if (!landscapeMode) return;
+      if (!nativeIsPlaying) {
+        showCenterGlyph('▶');
+        showPlayerDock(0);
+      } else {
+        showPlayerDock(2600);
+      }
+    }, 420);
+  }
+
+  function exitLandscapeVideo() {
+    if (!landscapeMode) return;
+    landscapeMode = false;
+    document.documentElement.classList.remove('landscape-player');
+    hidePlayerDock();
+    hidePlayerGesture();
+    hideCenterGlyph();
+    try { window.BiliApp.exitLandscape(); } catch (_) {}
+    updateRotateButton();
+    setTimeout(() => {
+      if (landscapeMode || !started) return;
+      if (!nativeIsPlaying) {
+        showCenterGlyph('▶');
+        showPlayerDock(0);
+      }
+    }, 420);
+  }
+
+  function closeComments() {
+    if (!commentsOpen) return;
+    commentsOpen = false;
+    commentFetchSeq++;
+    commentSheet.classList.add('hidden');
+    if (isNative && started && !userPaused) {
+      try { window.BiliApp.resumeVideo(); } catch (_) {}
+    }
+  }
+
+  function openComments(index) {
+    const item = items[index];
+    if (!item) return;
+    commentsOpen = true;
+    hidePlayerDock();
+    hidePlayerGesture();
+    commentVideoTitle.textContent = item.title || '评论';
+    commentSheet.classList.remove('hidden');
+    if (isNative) { try { window.BiliApp.pauseVideo(); } catch (_) {} }
+    loadComments(item);
+  }
+
+  async function loadComments(item) {
+    if (!item) return;
+    const seq = ++commentFetchSeq;
+    commentList.innerHTML = '';
+    commentList.appendChild(el('div', 'comment-empty', '正在加载评论…'));
+    try {
+      const data = await api('/api/comments?bvid=' + encodeURIComponent(item.bvid) + '&limit=20');
+      if (seq !== commentFetchSeq || !commentsOpen) return;
+      renderComments(data || {});
+    } catch (e) {
+      if (seq !== commentFetchSeq || !commentsOpen) return;
+      commentList.innerHTML = '';
+      commentList.appendChild(el('div', 'comment-empty', '评论加载失败：' + (e.message || '请稍后重试')));
+      const retry = el('button', 'comment-retry', '重试');
+      retry.type = 'button';
+      retry.addEventListener('click', () => loadComments(item));
+      commentList.appendChild(retry);
+    }
+  }
+
+  function renderComments(data) {
+    const list = Array.isArray(data.comments) ? data.comments : [];
+    commentList.innerHTML = '';
+    if (!list.length) {
+      commentList.appendChild(el('div', 'comment-empty', '暂无评论'));
+      return;
+    }
+    commentList.appendChild(el('div', 'comment-meta', '评论 · 前 ' + list.length + ' 条'));
+    list.forEach((c) => {
+      const user = String((c && c.user) || '匿名').trim() || '匿名';
+      const row = el('div', 'comment-item');
+      row.appendChild(el('div', 'comment-avatar', user.charAt(0).toUpperCase()));
+      const body = el('div', 'comment-body');
+      const head = el('div', 'comment-author-row');
+      head.appendChild(el('span', 'comment-author', user));
+      const likes = Math.max(0, Number(c && c.likes) || 0);
+      head.appendChild(el('span', 'comment-likes', '♡ ' + (likes > 999 ? (likes / 1000).toFixed(1) + 'k' : likes)));
+      body.appendChild(head);
+      body.appendChild(el('div', 'comment-text', (c && c.message) || ''));
+      row.appendChild(body);
+      commentList.appendChild(row);
+    });
   }
 
   function updateUndoButtons(s) {
@@ -160,9 +606,9 @@
     stopPolling();
     loading.classList.add('hidden');
     gate.classList.remove('hidden');
-    gateTitle.textContent = '需要配对';
+    gateTitle.textContent = '连接已失效';
     gateText.textContent = text;
-    gateHint.textContent = '手机和电脑要在同一 Wi-Fi。';
+    gateHint.textContent = '请重新打开 BiliLoop。';
     startBtn.classList.add('hidden');
     gateSettingsBtn.classList.add('hidden');
   }
@@ -170,26 +616,32 @@
   function showGateReady() {
     gate.classList.remove('hidden');
     gateTitle.textContent = '一条一条刷。';
-    gateText.innerHTML = '自动播放。只选喜欢 / 不喜欢。<br>不用点开视频，也不用写理由。';
-    gateHint.textContent = '点击开始后自动播放，可随时暂停或跳过。';
+    gateText.innerHTML = '自动播放 · 喜欢 / 不喜欢';
+    gateHint.textContent = '开始后自动播放，可暂停或跳过';
     startBtn.classList.remove('hidden');
     startBtn.textContent = '开始刷';
     gateSettingsBtn.classList.remove('hidden');
-    gateSettingsBtn.textContent = '设置 API / 账号';
+    gateSettingsBtn.textContent = '设置';
   }
 
   function showGateMissingConfig() {
     gate.classList.remove('hidden');
-    gateTitle.textContent = '还差一步：接入模型';
-    gateText.textContent = '请在“设置”里填好第三方 OpenAI 兼容 API（Base URL、API Key、模型），保存后会自动开始找片。';
-    gateHint.textContent = 'B 站浏览无需登录；登录后可只读收藏夹并提升清晰度。';
+    gateTitle.textContent = '未配置模型';
+    gateText.textContent = '配置 OpenAI 兼容 API 后即可开始推荐。';
+    gateHint.textContent = '未登录也可使用；登录后可提升清晰度。';
     startBtn.classList.remove('hidden');
-    startBtn.textContent = '重新检查';
+    startBtn.textContent = '重试';
     gateSettingsBtn.classList.remove('hidden');
-    gateSettingsBtn.textContent = '去设置 API';
+    gateSettingsBtn.textContent = '去设置';
   }
 
   function setLoading(title, text, isError = false) {
+    stopNextRoundWatch();
+    cancelLoadingGrace();
+    if (playerGesture) cancelPlayerGesture();
+    hidePlayerDock();
+    hidePlayerGesture();
+    hideCenterGlyph();
     if (isNative) { try { window.BiliApp.pauseVideo(); } catch (_) {} }
     if (isNative) clearDanmaku();
     loading.classList.remove('hidden');
@@ -205,14 +657,76 @@
     loading.classList.add('hidden');
   }
 
-  function ensurePolling() {
-    if (!pollTimer) pollTimer = setInterval(() => { refresh(); }, 1600);
+  function ensurePolling(intervalMs = 1600) {
+    if (pollTimer && pollIntervalMs === intervalMs) return;
+    if (pollTimer) clearInterval(pollTimer);
+    pollIntervalMs = intervalMs;
+    pollTimer = setInterval(() => { refresh(); }, intervalMs);
   }
 
   function stopPolling() {
     if (pollTimer) {
       clearInterval(pollTimer);
       pollTimer = 0;
+    }
+    pollIntervalMs = 0;
+  }
+
+  function cancelLoadingGrace() {
+    if (loadingGraceTimer) {
+      clearTimeout(loadingGraceTimer);
+      loadingGraceTimer = 0;
+    }
+  }
+
+  function stopNextRoundWatch() {
+    if (nextRoundWatchTimer) {
+      clearInterval(nextRoundWatchTimer);
+      nextRoundWatchTimer = 0;
+    }
+  }
+
+  /**
+   * While the last item of a round is active, the same-round preload has no
+   * "next". Use state.prefetch.firstItem to warm up the first video of the
+   * prefetched next round; if the prefetch is still generating, poll the local
+   * state until it is ready.
+   */
+  function ensureNextRoundPrefetch() {
+    const round = state && state.round;
+    const atLast = !!(started && round && !round.isComplete && items.length > 0 &&
+      activeIndex === items.length - 1);
+    if (!atLast) {
+      stopNextRoundWatch();
+      nextRoundPrefetchAsked = '';
+      return;
+    }
+    const pf = state.prefetch;
+    if (pf && pf.status === 'ready') {
+      if (pf.number === Number(round.number) + 1 && pf.firstItem && pf.firstItem.bvid) {
+        stopNextRoundWatch();
+        const first = pf.firstItem;
+        const key = first.bvid + '|' + Number(first.cid || 0);
+        if (nextRoundPrefetchAsked === key) return;
+        nextRoundPrefetchAsked = key;
+        if (isNative && typeof window.BiliApp.preloadVideo === 'function') {
+          try {
+            window.BiliApp.preloadVideo(first.bvid, String(first.cid || 0), String(first.aid || 0));
+          } catch (_) { /* best-effort */ }
+        }
+        return;
+      }
+      stopNextRoundWatch();
+      return;
+    }
+    if (pf && pf.status === 'failed') {
+      stopNextRoundWatch();
+      return;
+    }
+    // prefetch is generating, or has not been created yet -> watch for ready.
+    if (isNative && !nextRoundWatchTimer) {
+      nextRoundWatchTimer = setInterval(() => { refresh(); }, 1500);
+      refresh(); // don't wait one interval: the prefetch may already be ready in the backend
     }
   }
 
@@ -231,10 +745,10 @@
 
   function handleApiError(e) {
     if (e && e.status === 401) {
-      showFatalGate(e.message || '配对码不正确。');
+      showFatalGate(e.message || '连接已失效。');
       return;
     }
-    setLoading('连接出了问题', (e && e.message) || '请稍后重试。', true);
+    setLoading('连接失败', (e && e.message) || '请稍后重试', true);
   }
 
   async function requestGenerate(force = false) {
@@ -263,6 +777,7 @@
     updateUndoButtons(s);
 
     if (!s.configured && !s.round) {
+      stopNextRoundWatch();
       stopPolling();
       loading.classList.add('hidden');
       showGateMissingConfig();
@@ -275,6 +790,8 @@
     // `generating` may mean the *next* round is being prefetched in the
     // background. Never cover or pause a still-playable current round for it.
     if (playable) {
+      cancelLoadingGrace();
+      loadingShownForRound = 0;
       stopPolling();
       hideLoading();
       if (builtRound !== s.round.number) {
@@ -287,10 +804,14 @@
       } else {
         gate.classList.add('hidden');
       }
+      ensureNextRoundPrefetch();
       return;
     }
 
+    stopNextRoundWatch();
+
     if (s.error) {
+      loadingShownForRound = 0;
       stopPolling();
       setLoading('生成失败', s.error, true);
       return;
@@ -298,7 +819,7 @@
 
     if (!hasRound) {
       ensurePolling();
-      setLoading('正在准备这一波…', 'Agent 正在读取你的反馈与长期记忆，然后搜索 B 站。');
+      setLoading('正在准备推荐…', '正在读取反馈与记忆，搜索 B 站。');
       if (!s.generating) requestGenerate();
       return;
     }
@@ -306,8 +827,26 @@
     // The current round is complete. A ready prefetched batch is normally
     // promoted synchronously by /api/feedback; this screen only appears while
     // the prefetch is still running or matters are being recovered.
-    ensurePolling();
-    setLoading('马上换下一波…', '下一波正在后台生成；准备好后自动接上，不会重播这一轮。');
+    // Do not flash the full-screen spinner immediately: a prefetch that was
+    // almost done will promote within a few hundred ms. Poll fast during the
+    // grace window and only cover the feed if we really have to wait.
+    ensurePolling(250);
+    const waitingRound = Number(s.round.number);
+    if (loadingShownForRound === waitingRound) {
+      if (!s.generating) requestGenerate();
+      return;
+    }
+    if (!loadingGraceTimer) {
+      loadingGraceTimer = setTimeout(() => {
+        loadingGraceTimer = 0;
+        const cur = state;
+        if (!cur || !cur.round || !cur.round.isComplete || !cur.round.number ||
+            Number(cur.round.number) !== waitingRound || cur.error) return;
+        loadingShownForRound = waitingRound;
+        setLoading('即将进入下一轮…', '下一轮正在生成，完成后自动切换。');
+        if (!cur.generating) requestGenerate();
+      }, 800);
+    }
     if (!s.generating) requestGenerate();
   }
 
@@ -330,10 +869,10 @@
     });
     if (rated) {
       slide.querySelector('.hint').textContent = verdict === 1
-        ? '已记录：喜欢 · 点 ✕ 可改成不喜欢'
-        : '已记录：不喜欢 · 点 ♥ 可改成喜欢';
+        ? '已喜欢 · 点 ✕ 改票'
+        : '已不喜欢 · 点 ♥ 改票';
     } else {
-      slide.querySelector('.hint').textContent = '上滑 = 不喜欢，直接下一条';
+      slide.querySelector('.hint').textContent = '上滑跳过 · 记为不喜欢';
     }
   }
 
@@ -379,6 +918,18 @@
   }
 
   function buildRound(round) {
+    stopNextRoundWatch();
+    nextRoundPrefetchAsked = '';
+    if (commentsOpen) {
+      commentsOpen = false;
+      commentFetchSeq++;
+      commentSheet.classList.add('hidden');
+    }
+    if (playerGesture) cancelPlayerGesture();
+    hidePlayerDock();
+    hidePlayerGesture();
+    hideCenterGlyph();
+    activeVideoLandscape = false;
     builtRound = round.number;
     roundNumber = round.number;
     items = round.items.slice();
@@ -397,15 +948,16 @@
       slide.querySelector('.count-label').textContent = (index + 1) + ' / ' + items.length;
       slide.querySelector('.title').textContent = item.title || '';
       slide.querySelector('.byline').textContent = formatByline(item);
-      slide.querySelector('.why').textContent = item.why ? '为什么推：' + item.why : '';
+      slide.querySelector('.why').textContent = item.why ? '推荐理由：' + item.why : '';
       const whyToggle = slide.querySelector('.why-toggle');
       whyToggle.classList.toggle('hidden', !item.why);
       whyToggle.addEventListener('click', () => {
         const why = slide.querySelector('.why');
         const opening = why.classList.contains('hidden');
         why.classList.toggle('hidden', !opening);
+        why.classList.toggle('open', opening);
         whyToggle.setAttribute('aria-expanded', opening ? 'true' : 'false');
-        whyToggle.textContent = opening ? '收起理由' : '推荐理由';
+        whyToggle.textContent = opening ? '收起' : '推荐理由';
       });
 
       const frame = slide.querySelector('.video-frame');
@@ -415,7 +967,39 @@
           slide.querySelector('.video-shell').classList.add('has-video');
         }
       });
-      slide.querySelector('.stage').addEventListener('click', togglePlayback);
+      const stage = slide.querySelector('.stage');
+      if (stage) {
+        stage.addEventListener('pointerdown', (ev) => beginPlayerGesture(ev, stage, index));
+        stage.addEventListener('contextmenu', (ev) => ev.preventDefault());
+      }
+      const progressSlider = slide.querySelector('.video-progress-slider');
+      if (progressSlider) {
+        progressSlider.addEventListener('input', () => {
+          if (index !== activeIndex || activeDurationSec <= 0) return;
+          showPlayerDock(0);
+          progressDragging = true;
+          const targetMs = (Number(progressSlider.value) / 1000) * activeDurationSec * 1000;
+          updateProgressUi(targetMs);
+        });
+        progressSlider.addEventListener('change', () => {
+          if (index !== activeIndex) return;
+          progressDragging = false;
+          const targetMs = (Number(progressSlider.value) / 1000) * activeDurationSec * 1000;
+          const t = seekPlayerTo(targetMs);
+          showPlayerGesture('↔', '已定位到 ' + formatClock(Math.floor(t / 1000)), 750);
+          showPlayerDock(nativeIsPlaying ? 2600 : 0);
+        });
+      }
+      const rotateBtn = slide.querySelector('.player-rotate');
+      if (rotateBtn) rotateBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (index === activeIndex) toggleLandscapeVideo();
+      });
+      const commentsBtn = slide.querySelector('.comments-toggle');
+      if (commentsBtn) commentsBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (index === activeIndex) openComments(index);
+      });
       slide.querySelectorAll('.voteBtn').forEach((btn) => {
         btn.addEventListener('click', () => onVote(index, Number(btn.dataset.vote)));
       });
@@ -434,7 +1018,7 @@
     const end = document.createElement('section');
     end.className = 'slide end-slide';
     end.dataset.index = String(items.length);
-    end.innerHTML = '<div class="spinner"></div><h2>正在换下一波…</h2><p>你刚刚划走的也会算作不喜欢。<br>下一波 5 条马上来。</p>';
+    end.innerHTML = '<div class="spinner"></div><h2>正在生成下一轮…</h2>';
     feed.appendChild(end);
 
     let firstUnrated = items.findIndex((i) => i.verdict === null || i.verdict === undefined);
@@ -485,6 +1069,10 @@
   function activateSlide(index, force = false) {
     if (!started) return;
     if (!force && index === activeIndex) return;
+    if (playerGesture) cancelPlayerGesture();
+    hidePlayerDock();
+    hidePlayerGesture();
+    hideCenterGlyph();
     if (activeIndex >= 0 && activeIndex < items.length) {
       const prev = slideAt(activeIndex);
       if (prev) prev.classList.remove('playing');
@@ -500,8 +1088,12 @@
     activeIndex = index;
     if (index < 0 || index >= items.length) {
       activeProgressFill = null;
+      activeProgressSlider = null;
       activeDurationSec = 0;
       activeTimeLabel = null;
+      currentPositionMs = 0;
+      progressDragging = false;
+      activeVideoLandscape = false;
       lastTimeSecond = -1;
       clearDanmaku();
       return;
@@ -511,12 +1103,22 @@
     slide.classList.add('playing');
     const item = items[index];
     userPaused = false;
+    activeVideoLandscape = false;
+    updateRotateButton();
     activeProgressFill = slide.querySelector('.video-progress-fill');
+    activeProgressSlider = slide.querySelector('.video-progress-slider');
     activeDurationSec = Math.max(0, Number(item.durationSec) || 0);
     activeTimeLabel = slide.querySelector('.video-time');
     lastTimeSecond = -1;
+    currentPositionMs = 0;
+    progressDragging = false;
     if (activeTimeLabel) activeTimeLabel.textContent = '0:00 / ' + formatClock(activeDurationSec);
     if (activeProgressFill) activeProgressFill.style.transform = 'scaleX(0)';
+    if (activeProgressSlider) {
+      activeProgressSlider.value = '0';
+      activeProgressSlider.style.setProperty('--progress', '0%');
+      activeProgressSlider.disabled = activeDurationSec <= 0;
+    }
     if (isNative) {
       loadDanmaku(item);
       if (nativePlayingBvid !== item.bvid) {
@@ -535,6 +1137,7 @@
           window.BiliApp.preloadVideo(next.bvid, String(next.cid || 0), String(next.aid || 0));
         } catch (_) { /* preload is best-effort; normal playback still works */ }
       }
+      ensureNextRoundPrefetch();
       return;
     }
     const frame = slide.querySelector('.video-frame');
@@ -544,6 +1147,7 @@
       slide.querySelector('.video-shell').classList.remove('has-video');
       frame.src = playerUrl(item);
     }
+    ensureNextRoundPrefetch();
   }
 
   async function onVote(index, vote) {
@@ -571,13 +1175,13 @@
       setSlideRating(index, vote);
       applyState(s);
       if (s.round && s.round.number === oldRoundNumber && !s.round.isComplete && index + 1 < s.round.items.length) {
-        showToast(vote === 1 ? '已记录：喜欢 · 滑回上一条可改票' : '已记录：不喜欢 · 滑回上一条可改成喜欢');
+        showToast(vote === 1 ? '已喜欢 · 滑回上一条可改票' : '已不喜欢 · 滑回上一条可改票');
         goToSlide(index + 1);
       }
     } catch (e) {
       setSlideSending(slide, false);
-      showToast(e.message || '提交失败，请再试一次');
-      if (e.status === 401) showFatalGate(e.message || '配对码不正确。');
+      showToast(e.message || '提交失败，请重试');
+      if (e.status === 401) showFatalGate(e.message || '连接已失效。');
     }
   }
 
@@ -593,12 +1197,12 @@
       if (s.round && s.round.number === oldRoundNumber && target) {
         const idx = items.findIndex((it) => it.bvid === target);
         if (idx >= 0) {
-          showToast('已撤回上一票，请重新选择');
+          showToast('已撤回，请重新选择');
           goToSlide(idx);
         }
       }
     } catch (e) {
-      showToast(e.message || '撤回失败，请再试一次');
+      showToast(e.message || '撤回失败，请重试');
     } finally {
       undoInFlight = false;
     }
@@ -736,37 +1340,144 @@
 
   async function loadMemory() {
     const panel = sheetPanels.memory;
-    panel.innerHTML = '<div class="empty-state">正在读取本机记忆…</div>';
+    panel.innerHTML = '<div class="empty-state">读取中…</div>';
     try {
       const env = await api('/api/memory');
-      renderMemory(env.memory || {});
+      let st = null;
+      let ex = null;
+      try { st = await api('/api/state'); } catch (_) {}
+      try { ex = await api('/api/experiment/status'); } catch (_) {}
+      renderMemory(env.memory || {}, st, ex);
     } catch (e) {
       panel.innerHTML = '';
-      panel.appendChild(el('div', 'empty-state', '读取记忆失败：' + e.message));
+      panel.appendChild(el('div', 'empty-state', '读取失败：' + e.message));
     }
   }
 
-  function renderMemory(m) {
+  function agentModeName(mode) {
+    return ({
+      exploit: '延续', adjacent: '边界', explore: '探索', probe: '探测',
+      wildcard: '惊喜', fun: '有趣',
+    })[mode] || mode || '未标记';
+  }
+
+  function renderAgentTop(panel, m, st, ex) {
+    const traits = Array.isArray(m.traits) ? m.traits : [];
+    const hero = el('div', 'agent-hero');
+    hero.appendChild(el('div', 'agent-kicker', 'AGENT · 基线 v2'));
+    hero.appendChild(el('h2', '', '每轮验证一个偏好假设'));
+    hero.appendChild(el('p', 'agent-hero-copy', 'TasteLedger v2 · 每轮 5 条 · 异步预取'));
+    const facts = el('div', 'agent-facts');
+    facts.appendChild(el('span', 'agent-fact', '信念 ' + traits.length + ' 条'));
+    facts.appendChild(el('span', 'agent-fact', '未决 ' + (Array.isArray(m.openQuestions) ? m.openQuestions.length : 0) + ' 个'));
+    facts.appendChild(el('span', 'agent-fact', '搜索经验 ' + (Array.isArray(m.searchTips) ? m.searchTips.length : 0) + ' 条'));
+    hero.appendChild(facts);
+    panel.appendChild(hero);
+
+    const live = el('div', 'agent-live');
+    const liveHead = el('div', 'agent-live-head');
+    liveHead.appendChild(el('span', 'agent-live-title', '正在进行的实验'));
+    const round = st && st.round ? st.round : null;
+    const pref = st && st.prefetch ? st.prefetch : null;
+    let status = '空闲';
+    if (!st) status = '状态未知';
+    else if (!st.configured) status = '未配置模型';
+    else if (round && !round.isComplete) status = '第 ' + round.number + ' 轮 · 进行中';
+    else if (pref && pref.status === 'generating') status = '预取第 ' + (pref.number || '下一') + ' 轮 · 进行中';
+    else if (pref && pref.status === 'ready') status = '预取第 ' + (pref.number || '下一') + ' 轮 · 已就绪';
+    else if (round && round.isComplete) status = '第 ' + round.number + ' 轮 · 已完成';
+    liveHead.appendChild(el('span', 'agent-live-status', status));
+    live.appendChild(liveHead);
+    function liveLine(label, text, valueClass) {
+      const line = el('div', 'agent-live-line');
+      line.appendChild(el('span', 'agent-live-label', label));
+      line.appendChild(el('span', valueClass || '', text));
+      live.appendChild(line);
+      return line;
+    }
+    if (round) {
+      const ritems = Array.isArray(round.items) ? round.items : [];
+      const rated = ritems.filter((x) => x.verdict === 0 || x.verdict === 1).length;
+      const bar = el('div', 'agent-progress');
+      const fill = el('i', '');
+      fill.style.width = Math.round(rated / Math.max(1, ritems.length) * 100) + '%';
+      bar.appendChild(fill);
+      live.appendChild(bar);
+      liveLine('进度', rated + ' / ' + ritems.length + ' 条');
+      if (ritems.length) {
+        const counts = {};
+        ritems.forEach((x) => { const k = agentModeName(x.mode); counts[k] = (counts[k] || 0) + 1; });
+        liveLine('模式', Object.keys(counts).map((k) => k + '×' + counts[k]).join(' · '));
+      }
+      if (round.goal) {
+        const goalLine = liveLine('本轮假设', round.goal, 'agent-goal');
+        goalLine.classList.add('agent-goal-line');
+        goalLine.addEventListener('click', () => goalLine.classList.toggle('open'));
+      }
+    }
+    if (pref && pref.status === 'generating') liveLine('后台', '预取第 ' + (pref.number || '下一') + ' 轮 · 进行中');
+    else if (pref && pref.status === 'failed') liveLine('后台', '预取 · 失败');
+    if (ex) {
+      let expText = '未加入 Agent 改进计划';
+      if (ex.optIn) expText = ex.enrolled
+        ? '已加入 · ID ' + String(ex.userId || '').slice(-6)
+        : '已同意 · 未连接';
+      if (ex.optIn && ex.enrolled && ex.assignment) {
+        expText += ' · ' + (ex.assignment.strategyLabel || ex.assignment.strategyId || '已分配策略') +
+          (ex.assignmentPending ? '（下轮生效）' : '');
+      }
+      liveLine('实验参与', expText);
+    }
+    panel.appendChild(live);
+
+    const flowTitle = el('div', 'agent-section-title', 'Agent 框架');
+    flowTitle.appendChild(el('span', 'agent-section-sub', '每轮 5 条'));
+    panel.appendChild(flowTitle);
+    const steps = [
+      ['读信念账本', '获取偏好假设、正反证据与不确定度。'],
+      ['确定假设', '确定验证假设与模式配额。'],
+      ['搜索核验', '调用 B 站搜索、详情、字幕、评论等工具。'],
+      ['提交候选', '提交 5 条；标注模式、topic、理由与假设。'],
+      ['更新证据', '按反馈、观看比例与完成度更新证据。'],
+      ['反思预取', '更新记忆并预取下一轮。'],
+    ];
+    const flow = el('div', 'agent-flow');
+    steps.forEach((s, i) => {
+      const node = el('div', 'agent-node');
+      node.appendChild(el('span', 'agent-num', String(i + 1).padStart(2, '0')));
+      const body = el('div', 'agent-node-body');
+      body.appendChild(el('div', 'agent-node-title', s[0]));
+      body.appendChild(el('div', 'agent-node-text', s[1]));
+      node.appendChild(body);
+      flow.appendChild(node);
+      if (i < steps.length - 1) flow.appendChild(el('div', 'agent-arrow', '↓'));
+    });
+    panel.appendChild(flow);
+  }
+
+  function renderMemory(m, st, ex) {
     const panel = sheetPanels.memory;
     panel.innerHTML = '';
+    renderAgentTop(panel, m, st, ex);
 
     const summary = el('div', 'memory-summary');
-    summary.appendChild(el('div', 'learned', m.lastLearned || '还没有学到东西——刷几轮、点喜欢/不喜欢后，这里会长出你的画像。'));
-    if (m.lastUncertain) summary.appendChild(el('div', 'uncertain', '还不确定：' + m.lastUncertain));
+    summary.appendChild(el('div', 'agent-recap-kicker', '上轮总结'));
+    summary.appendChild(el('div', 'learned', m.lastLearned || '暂无复盘。完成一轮后显示。'));
+    if (m.lastUncertain) summary.appendChild(el('div', 'uncertain', '未决：' + m.lastUncertain));
     const traitCount = Array.isArray(m.traits) ? m.traits.length : 0;
-    summary.appendChild(el('div', 'memory-meta', '上次更新：' + formatWhen(m.updatedAt) + ' · 偏好 ' + traitCount + ' 条'));
+    summary.appendChild(el('div', 'memory-meta', '更新：' + formatWhen(m.updatedAt) + ' · 信念 ' + traitCount + ' 条'));
     panel.appendChild(summary);
 
     const head = el('div', 'panel-actions');
-    const refresh = el('button', 'pill small', '刷新记忆');
+    const refresh = el('button', 'pill small', '刷新');
     refresh.type = 'button'; refresh.addEventListener('click', loadMemory);
-    const clear = el('button', 'pill small danger', '清空全部记忆');
+    const clear = el('button', 'pill small danger', '清空记忆');
     clear.type = 'button';
     clear.addEventListener('click', async () => {
-      if (!window.confirm('确定清空全部记忆吗？这会删除所有学到的偏好、未决问题和搜索经验，历史评价不受影响。')) return;
+      if (!window.confirm('清空全部记忆？历史评价不受影响。')) return;
       try {
-        const r = await api('/api/memory/clear', { method: 'POST', body: '{}' });
-        renderMemory(r.memory || {});
+        await api('/api/memory/clear', { method: 'POST', body: '{}' });
+        await loadMemory();
         showToast('记忆已清空');
       } catch (e) { showToast('清空失败：' + e.message); }
     });
@@ -774,7 +1485,7 @@
     panel.appendChild(head);
 
     appendTraits(panel, Array.isArray(m.traits) ? m.traits : []);
-    appendStringList(panel, '还在验证的问题', Array.isArray(m.openQuestions) ? m.openQuestions : [], 'openQuestions');
+    appendStringList(panel, '未决问题', Array.isArray(m.openQuestions) ? m.openQuestions : [], 'openQuestions');
     appendStringList(panel, '搜索经验', Array.isArray(m.searchTips) ? m.searchTips : [], 'searchTips');
 
     if (m.recentContext) {
@@ -783,16 +1494,16 @@
       rc.appendChild(el('div', '', m.recentContext));
       panel.appendChild(rc);
     }
-    panel.appendChild(el('p', 'panel-note', '记忆来自你的喜欢/不喜欢反馈，只保存在这台手机。你删除的条目不会被下一次反思恢复使用。'));
+    panel.appendChild(el('p', 'panel-note', '仅保存在本机。删除后不再用于后续反思。'));
   }
 
   function appendTraits(panel, traits) {
     const title = el('div', 'section-title');
-    title.appendChild(el('span', '', '我记住的偏好'));
+    title.appendChild(el('span', '', '信念账本'));
     title.appendChild(el('span', 'count', traits.length ? traits.length + ' 条' : ''));
     panel.appendChild(title);
     if (!traits.length) {
-      panel.appendChild(el('div', 'empty-state', '还没有稳定的偏好。像刷抖音一样点喜欢/不喜欢，Agent 会慢慢认识你。'));
+      panel.appendChild(el('div', 'empty-state', '暂无偏好假设。'));
       return;
     }
     traits.forEach((t, i) => {
@@ -803,10 +1514,16 @@
       const meta = el('div', 'mem-meta');
       if (t.scope) meta.appendChild(el('span', 'chip', t.scope));
       if (t.strength) meta.appendChild(el('span', 'chip', '强度：' + t.strength));
-      if (Array.isArray(t.evidenceRounds) && t.evidenceRounds.length) meta.appendChild(el('span', 'chip', '来自第 ' + t.evidenceRounds.join('、') + ' 轮'));
+      if (t.status) meta.appendChild(el('span', 'chip', '状态：' + ({
+        candidate: '待验证', watch: '观察中', trusted: '已验证', parked: '暂停',
+      }[t.status] || t.status)));
+      if (typeof t.posteriorLike === 'number') meta.appendChild(el('span', 'chip', '喜欢率 ' + Math.round(t.posteriorLike * 100) + '%'));
+      if (typeof t.trials === 'number') meta.appendChild(el('span', 'chip', '尝试 ' + t.trials + ' 次'));
+      if (Array.isArray(t.evidenceRounds) && t.evidenceRounds.length) meta.appendChild(el('span', 'chip', '轮次 ' + t.evidenceRounds.join('、')));
       if (meta.children.length) content.appendChild(meta);
+      if (t.nextTest) content.appendChild(el('div', 'agent-next-test', '下轮验证：' + t.nextTest));
       const del = el('button', 'mem-del', '×');
-      del.type = 'button'; del.title = '删除这条记忆';
+      del.type = 'button'; del.title = '删除记忆';
       del.addEventListener('click', () => deleteMemory('traits', i));
       row.appendChild(content); row.appendChild(del);
       panel.appendChild(row);
@@ -819,7 +1536,7 @@
     title.appendChild(el('span', 'count', list.length ? list.length + ' 条' : ''));
     panel.appendChild(title);
     if (!list.length) {
-      panel.appendChild(el('div', 'empty-state', kind === 'openQuestions' ? '暂时没有待验证的问题。' : '暂时没有搜索经验。'));
+      panel.appendChild(el('div', 'empty-state', kind === 'openQuestions' ? '暂无未决问题。' : '暂无搜索经验。'));
       return;
     }
     list.forEach((text, i) => {
@@ -827,7 +1544,7 @@
       const content = el('div', 'mem-content');
       content.appendChild(el('div', 'mem-text', text));
       const del = el('button', 'mem-del', '×');
-      del.type = 'button'; del.title = '删除这条记忆';
+      del.type = 'button'; del.title = '删除记忆';
       del.addEventListener('click', () => deleteMemory(kind, i));
       row.appendChild(content); row.appendChild(del);
       panel.appendChild(row);
@@ -836,21 +1553,21 @@
 
   async function deleteMemory(kind, index) {
     try {
-      const r = await api('/api/memory/delete', { method: 'POST', body: JSON.stringify({ kind, index }) });
-      renderMemory(r.memory || {});
-      showToast('已删除这条记忆');
+      await api('/api/memory/delete', { method: 'POST', body: JSON.stringify({ kind, index }) });
+      await loadMemory();
+      showToast('已删除记忆');
     } catch (e) { showToast('删除失败：' + e.message); }
   }
 
   async function loadHistory() {
     const panel = sheetPanels.history;
-    panel.innerHTML = '<div class="empty-state">正在读取历史…</div>';
+    panel.innerHTML = '<div class="empty-state">读取中…</div>';
     try {
       const h = await api('/api/history');
       renderHistory(Array.isArray(h.rounds) ? h.rounds : []);
     } catch (e) {
       panel.innerHTML = '';
-      panel.appendChild(el('div', 'empty-state', '读取历史失败：' + e.message));
+      panel.appendChild(el('div', 'empty-state', '读取失败：' + e.message));
     }
   }
 
@@ -858,7 +1575,7 @@
     const panel = sheetPanels.history;
     panel.innerHTML = '';
     if (!rounds.length) {
-      panel.appendChild(el('div', 'empty-state', '还没有完成过一轮。刷完 5 条并作出判断后，这里会留下你的历史。'));
+      panel.appendChild(el('div', 'empty-state', '暂无历史。完成一轮后显示。'));
       return;
     }
     rounds.forEach((r) => {
@@ -877,7 +1594,7 @@
         const exp = el('details', 'history-experiment');
         const summary = el('summary', 'history-experiment-summary');
         summary.appendChild(el('span', 'experiment-label', '本轮实验'));
-        if (knownPred.length) summary.appendChild(el('span', 'experiment-stat', '方向猜对 ' + predictedHit + '/' + knownPred.length));
+        if (knownPred.length) summary.appendChild(el('span', 'experiment-stat', '预测命中 ' + predictedHit + '/' + knownPred.length));
         if (explored.length) summary.appendChild(el('span', 'experiment-stat', '探索命中 ' + exploreHit + '/' + explored.length));
         exp.appendChild(summary);
         if (knownPred.length || items.some((it) => it.probe)) {
@@ -891,22 +1608,22 @@
 const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wildcard: '惊喜', fun: '有趣', probe: '探测' };
             top.appendChild(el('span', 'experiment-mode ' + (it.mode || ''), modeNames[it.mode] || it.mode || '未标记'));
             if (it.topic) top.appendChild(el('span', 'experiment-topic', it.topic));
-            if (hasGuess) top.appendChild(el('span', 'experiment-guess', '猜 ' + Math.round(it.predictedLike * 100) + '%'));
-            if (hit !== null) top.appendChild(el('span', 'experiment-hit ' + (hit ? 'hit' : 'miss'), hit ? '猜中' : '看走眼'));
-            if (typeof it.watchRatio === 'number') top.appendChild(el('span', 'experiment-watch', '看 ' + Math.round(it.watchRatio * 100) + '%'));
+            if (hasGuess) top.appendChild(el('span', 'experiment-guess', '预测 ' + Math.round(it.predictedLike * 100) + '%'));
+            if (hit !== null) top.appendChild(el('span', 'experiment-hit ' + (hit ? 'hit' : 'miss'), hit ? '猜中' : '未中'));
+            if (typeof it.watchRatio === 'number') top.appendChild(el('span', 'experiment-watch', '观看 ' + Math.round(it.watchRatio * 100) + '%'));
             line.appendChild(top);
             line.appendChild(el('div', 'experiment-title', it.title || ''));
-            if (it.probe) line.appendChild(el('div', 'experiment-probe', '想验证：' + it.probe));
+            if (it.probe) line.appendChild(el('div', 'experiment-probe', '验证：' + it.probe));
             report.appendChild(line);
           });
           if (r.critic && !r.critic.error) {
             const note = el('div', 'experiment-critic');
             if (r.critic.weakestBvid) {
               const weak = items.find((it) => it.bvid === r.critic.weakestBvid);
-              note.textContent = '影子评审 · 最弱：' + (weak ? '《' + weak.title + '》 ' : '') +
+              note.textContent = '质检 · 最弱：' + (weak ? '《' + weak.title + '》 ' : '') +
                 (r.critic.category ? '[' + r.critic.category + '] ' : '') + (r.critic.reason || '');
             } else {
-              note.textContent = '影子评审：这轮没有明显凑数项';
+              note.textContent = '质检：无明显弱项';
             }
             report.appendChild(note);
           }
@@ -923,7 +1640,7 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
         list.appendChild(row);
       });
       card.appendChild(list);
-      if (r.learned) card.appendChild(el('div', 'history-learned', '这轮学到的：' + r.learned));
+      if (r.learned) card.appendChild(el('div', 'history-learned', '本轮总结：' + r.learned));
       panel.appendChild(card);
     });
   }
@@ -954,7 +1671,7 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
   }
 
   async function loadSettingsForm() {
-    settingsStatus('读取设置…', '');
+    settingsStatus('读取中…', '');
     try {
       const s = await api('/api/settings');
       document.getElementById('setBase').value = s.apiBaseUrl || '';
@@ -965,19 +1682,20 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
       document.getElementById('setWeb').checked = s.enableWebSearch !== false;
       document.getElementById('setExtra').value = s.extraPreferenceNote || '';
       document.getElementById('setAvoid').value = s.avoidTopics || '';
-      settingsStatus((s.apiKey && s.apiBaseUrl && s.model) ? '当前模型：' + s.model : '还未配置云端 API', '');
+      settingsStatus((s.apiKey && s.apiBaseUrl && s.model) ? '当前模型：' + s.model : '未配置 API', '');
+      refreshExperimentSettingUI();
     } catch (e) {
-      settingsStatus('读取设置失败：' + e.message, 'err');
+      settingsStatus('读取失败：' + e.message, 'err');
     }
   }
 
   async function saveSettingsForm(announce) {
     if (settingsBusy) return false;
     setSettingsBusy(true);
-    settingsStatus('正在保存…', '');
+    settingsStatus('保存中…', '');
     try {
       await api('/api/settings', { method: 'POST', body: JSON.stringify(collectSettings()) });
-      if (announce !== false) settingsStatus('已保存。点“开始刷”或关闭本页继续。', 'ok');
+      if (announce !== false) settingsStatus('已保存', 'ok');
       return true;
     } catch (e) {
       settingsStatus('保存失败：' + e.message, 'err');
@@ -995,15 +1713,15 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
     box.innerHTML = '';
     if (a && a.loggedIn) {
       box.classList.add('logged');
-      box.appendChild(el('strong', '', '已登录：' + (a.uname || 'B站用户')));
-      const uid = el('div', 'account-uid', 'UID ' + (a.mid || '') + ' · 收藏夹仅用于冷启动');
+      box.appendChild(el('strong', '', '已登录 · ' + (a.uname || 'B 站用户')));
+      const uid = el('div', 'account-uid', 'UID ' + (a.mid || '') + ' · 收藏夹用于冷启动');
       box.appendChild(uid);
       start.classList.add('hidden'); logout.classList.remove('hidden');
       loginBox.classList.add('hidden'); stopQrPolling();
     } else {
       box.classList.remove('logged');
-      box.appendChild(el('strong', '', '未登录 B 站账号'));
-      const uid = el('div', 'account-uid', '不登录也可以正常刷、喜欢/不喜欢和生成下一波。');
+      box.appendChild(el('strong', '', '未登录'));
+      const uid = el('div', 'account-uid', '不登录也可正常使用。');
       box.appendChild(uid);
       start.classList.remove('hidden'); logout.classList.add('hidden');
     }
@@ -1013,11 +1731,11 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
     try {
       const a = await api('/api/bili/status' + (refreshFlag ? '?refresh=1' : ''));
       await renderAccount(a);
-      if (refreshFlag) showToast(a.loggedIn ? '登录状态有效' : '当前未登录 B 站');
+      if (refreshFlag) showToast(a.loggedIn ? '登录有效' : '未登录');
     } catch (e) {
       const box = document.getElementById('accountStatus');
       box.classList.remove('logged');
-      box.textContent = '读取账号状态失败：' + e.message;
+      box.textContent = '读取失败：' + e.message;
     }
   }
 
@@ -1030,20 +1748,20 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
     start.disabled = true;
     loginBox.classList.remove('hidden');
     img.removeAttribute('src');
-    msg.textContent = '正在生成登录二维码…';
+    msg.textContent = '正在生成二维码…';
     try {
       const q = await api('/api/bili/login/start', { method: 'POST', body: '{}' });
       currentQrKey = q.qrcodeKey || '';
       img.src = q.imageDataUrl || '';
-      msg.textContent = '打开哔哩哔哩手机客户端 → 扫一扫';
+      msg.textContent = '用哔哩哔哩客户端扫码';
       start.disabled = false;
-      start.textContent = '刷新登录二维码';
+      start.textContent = '刷新二维码';
       qrPollTimer = setInterval(pollLogin, 2000);
       setTimeout(pollLogin, 700);
     } catch (e) {
       start.disabled = false;
-      msg.textContent = '生成二维码失败：' + e.message;
-      showToast('生成登录二维码失败：' + e.message);
+      msg.textContent = '生成失败：' + e.message;
+      showToast('生成失败：' + e.message);
     }
   }
 
@@ -1057,20 +1775,20 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
         stopQrPolling();
         document.getElementById('loginBox').classList.add('hidden');
         await renderAccount(r.account || { loggedIn: true, uname: '', mid: 0 });
-        showToast('B 站登录成功');
+        showToast('登录成功');
         refresh();
       } else if (r.status === 'expired' || r.status === 'error') {
         stopQrPolling();
-        document.getElementById('startLoginBtn').textContent = '重新生成登录二维码';
+        document.getElementById('startLoginBtn').textContent = '重新生成二维码';
       }
     } catch (e) {
       stopQrPolling();
-      document.getElementById('loginMessage').textContent = '查询登录状态失败：' + e.message;
+      document.getElementById('loginMessage').textContent = '状态查询失败：' + e.message;
     }
   }
 
   async function logoutBili() {
-    if (!window.confirm('退出 B 站账号？退出后收藏夹冷启动和更高清晰度将不可用，已经生成的推荐不受影响。')) return;
+    if (!window.confirm('退出 B 站账号？将失去收藏夹冷启动与高清晰度。')) return;
     try {
       const a = await api('/api/bili/logout', { method: 'POST', body: '{}' });
       await renderAccount(a);
@@ -1081,6 +1799,10 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
 
   sheetTabs.forEach((btn) => btn.addEventListener('click', () => selectSheetTab(btn.dataset.sheet)));
   closeMe.addEventListener('click', closeSheet);
+  closeCommentsBtn.addEventListener('click', closeComments);
+  commentSheet.addEventListener('click', (ev) => {
+    if (ev.target === commentSheet) closeComments();
+  });
   gateSettingsBtn.addEventListener('click', () => openSheet('settings'));
   document.getElementById('saveSettingsBtn').addEventListener('click', async () => {
     if (await saveSettingsForm(true)) { refresh(); }
@@ -1088,10 +1810,10 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
   document.getElementById('testSettingsBtn').addEventListener('click', async () => {
     if (!(await saveSettingsForm(false))) return;
     setSettingsBusy(true);
-    settingsStatus('正在测试模型连接…', '');
+    settingsStatus('测试中…', '');
     try {
       const r = await api('/api/settings/test', { method: 'POST', body: '{}' });
-      settingsStatus('连接成功：' + (r.reply || '模型已响应'), 'ok');
+      settingsStatus('连接成功：' + (r.reply || '模型响应正常'), 'ok');
     } catch (e) {
       settingsStatus('连接失败：' + e.message, 'err');
     } finally { setSettingsBusy(false); }
@@ -1100,10 +1822,10 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
   document.getElementById('logoutBtn').addEventListener('click', logoutBili);
   document.getElementById('refreshAccountBtn').addEventListener('click', () => loadAccount(true));
   document.getElementById('resetExperimentBtn').addEventListener('click', async () => {
-    if (!window.confirm('清空所有轮次、历史和长期记忆吗？API 设置、额外约束和 B 站登录会保留。重置后会重新从收藏夹冷启动。')) return;
+    if (!window.confirm('清空轮次、历史和记忆？设置与 B 站登录保留。')) return;
     try {
       await api('/api/reset', { method: 'POST', body: '{}' });
-      settingsStatus('实验已重置。正在重新冷启动…', 'ok');
+      settingsStatus('已重置，正在重新冷启动…', 'ok');
       closeSheet();
       refresh();
     } catch (e) { settingsStatus('重置失败：' + e.message, 'err'); }
@@ -1193,6 +1915,10 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
 
   function onNativeProgress(ms) {
     if (!isFinite(ms)) return;
+    // The rewind gesture deliberately controls the position while the player is
+    // paused; ignore trailing native progress events from before pause.
+    if (playerGesture && playerGesture.mode === 'longpress' && playerGesture.side < 0) return;
+    currentPositionMs = Math.max(0, ms);
     const watchedBvid = nativePlayingBvid || (activeIndex >= 0 && items[activeIndex] ? items[activeIndex].bvid : '');
     if (watchedBvid) recordWatched(watchedBvid, ms);
     const shown = danmakuTimeNow();
@@ -1211,17 +1937,7 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
   function danmakuFrame() {
     const nowMs = danmakuTimeNow();
     const t = nowMs / 1000;
-    if (activeProgressFill && activeDurationSec > 0) {
-      const fraction = Math.max(0, Math.min(1, t / activeDurationSec));
-      activeProgressFill.style.transform = 'scaleX(' + fraction.toFixed(4) + ')';
-    }
-    if (activeTimeLabel && activeDurationSec > 0) {
-      const sec = Math.min(activeDurationSec, Math.floor(t));
-      if (sec !== lastTimeSecond) {
-        lastTimeSecond = sec;
-        activeTimeLabel.textContent = formatClock(sec) + ' / ' + formatClock(activeDurationSec);
-      }
-    }
+    if (!progressDragging) updateProgressUi(nowMs);
     for (let i = danmuNodes.length - 1; i >= 0; i--) {
       const n = danmuNodes[i];
       const progress = (t - n.time) / 8.5;
@@ -1251,9 +1967,14 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
   }
 
   if (isNative) requestAnimationFrame(danmakuFrame);
+  window.addEventListener('pointermove', onGesturePointerMove, { passive: true });
+  window.addEventListener('pointerup', onGesturePointerUp);
+  window.addEventListener('pointercancel', onGesturePointerCancel);
 
   window.onAndroidBack = function () {
+    if (commentsOpen) { closeComments(); return true; }
     if (sheetOpen) { closeSheet(); return true; }
+    if (landscapeMode) { exitLandscapeVideo(); return true; }
     return false;
   };
   window.__onNativeVideoEvent = function (event, message) {
@@ -1266,18 +1987,153 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
     } else if (event === 'playing') {
       nativeIsPlaying = message === '1';
       onNativePlaying(message === '1');
+    } else if (event === 'videoSize') {
+      onNativeVideoSize(message);
     } else if (event === 'fallback') {
       document.documentElement.classList.remove('video-ready');
       showToast(message || '已切换到兼容画质');
     } else if (event === 'error') {
       document.documentElement.classList.remove('video-ready');
-      showToast(message || '视频加载失败，上滑换下一条');
+      showToast(message || '视频加载失败，上滑跳过');
     }
   };
 
+  // ---- optional agent improvement plan: first-run consent + revoke ----
+  function showConsentOverlay() {
+    const overlay = document.getElementById('consentOverlay');
+    if (overlay) overlay.classList.remove('hidden');
+  }
+  function hideConsentOverlay() {
+    const overlay = document.getElementById('consentOverlay');
+    if (overlay) overlay.classList.add('hidden');
+  }
+  function closeConsentPlan(accepted) {
+    const modal = document.getElementById('consentPlanModal');
+    const opt = document.getElementById('consentOptIn');
+    planAccepted = !!accepted;
+    if (opt) opt.checked = !!accepted;
+    if (modal) modal.classList.add('hidden');
+  }
+  let planAccepted = false;
+  let rejoinPending = false;
+  function initExperimentConsentUI() {
+    const agree = document.getElementById('consentAgree');
+    const optIn = document.getElementById('consentOptIn');
+    const proceed = document.getElementById('consentContinue');
+    const err = document.getElementById('consentError');
+    const modal = document.getElementById('consentPlanModal');
+    if (!agree || !optIn || !proceed) return;
+    agree.addEventListener('change', () => { proceed.disabled = !agree.checked; });
+    optIn.addEventListener('change', () => {
+      if (optIn.checked) modal.classList.remove('hidden');
+      else planAccepted = false;
+    });
+    document.getElementById('consentPlanCancel').addEventListener('click', () => {
+      rejoinPending = false;
+      closeConsentPlan(false);
+    });
+    document.getElementById('consentPlanAccept').addEventListener('click', async () => {
+      closeConsentPlan(true);
+      if (!rejoinPending) return;
+      rejoinPending = false;
+      try {
+        const st = await api('/api/experiment/consent', {
+          method: 'POST', body: JSON.stringify({ agreementAccepted: true, optIn: true }),
+        });
+        showToast(st.enrolled ? '已重新加入 Agent 改进计划' : '已重新加入，连接失败');
+        refreshExperimentSettingUI();
+      } catch (e) { showToast('重新加入失败：' + e.message); }
+    });
+    proceed.addEventListener('click', async () => {
+      if (!agree.checked) return;
+      const wants = !!planAccepted && optIn.checked;
+      proceed.disabled = true;
+      err.textContent = '正在保存并连接…';
+      try {
+        const st = await api('/api/experiment/consent', {
+          method: 'POST', body: JSON.stringify({ agreementAccepted: true, optIn: wants }),
+        });
+        err.textContent = '';
+        hideConsentOverlay();
+        if (wants && !st.enrolled) showToast('已加入，连接失败，将自动重试');
+        else if (wants) showToast('已加入 Agent 改进计划');
+        refresh();
+        refreshExperimentSettingUI();
+      } catch (e) {
+        err.textContent = (e && e.message) ? e.message : '保存失败，请重试';
+        proceed.disabled = false;
+      }
+    });
+    document.getElementById('experimentRetryBtn').addEventListener('click', async () => {
+      try {
+        await api('/api/experiment/retry', { method: 'POST', body: '{}' });
+        showToast('已请求重试');
+        setTimeout(refreshExperimentSettingUI, 1200);
+      } catch (e) { showToast('重试失败：' + e.message); }
+    });
+    document.getElementById('experimentLeaveBtn').addEventListener('click', async () => {
+      if (!window.confirm('退出 Agent 改进计划？将停止上报并清空待发送数据，实验策略下轮恢复。')) return;
+      try {
+        await api('/api/experiment/optout', { method: 'POST', body: '{}' });
+        planAccepted = false;
+        rejoinPending = false;
+        if (optIn) optIn.checked = false;
+        showToast('已退出 Agent 改进计划');
+        refreshExperimentSettingUI();
+      } catch (e) { showToast('退出失败：' + e.message); }
+    });
+    document.getElementById('experimentJoinBtn').addEventListener('click', () => {
+      rejoinPending = true;
+      planAccepted = false;
+      if (optIn) optIn.checked = false;
+      modal.classList.remove('hidden');
+    });
+    refreshConsentStatus();
+  }
+  async function refreshConsentStatus() {
+    try {
+      const st = await api('/api/experiment/status');
+      if (!st.agreementAccepted) {
+        // First run (or a new consent text): optional plan is deliberately off.
+        const agree = document.getElementById('consentAgree');
+        const opt = document.getElementById('consentOptIn');
+        const proceed = document.getElementById('consentContinue');
+        if (agree) agree.checked = false;
+        if (opt) opt.checked = false;
+        if (proceed) proceed.disabled = true;
+        planAccepted = false;
+        showConsentOverlay();
+      }
+      refreshExperimentSettingUI();
+    } catch (_) {
+      // Local endpoint failure must never block the rest of the app.
+    }
+  }
+  async function refreshExperimentSettingUI() {
+    const line = document.getElementById('experimentSettingStatus');
+    if (!line) return;
+    try {
+      const st = await api('/api/experiment/status');
+      if (!st.agreementAccepted) line.textContent = '尚未同意许可';
+      else if (!st.optIn) line.textContent = '未加入';
+      else if (!st.enrolled) line.textContent = '已同意，未连接' + (st.lastError ? '：' + st.lastError : '。');
+      else line.textContent = '已加入 · ID ' + String(st.userId || '').slice(-8) + ' · 待上报 ' + (st.queuedEvents || 0) +
+          (st.lastError ? ' · 错误：' + st.lastError : '');
+      const retry = document.getElementById('experimentRetryBtn');
+      const leave = document.getElementById('experimentLeaveBtn');
+      const join = document.getElementById('experimentJoinBtn');
+      if (retry) retry.classList.toggle('hidden', !st.optIn);
+      if (leave) leave.classList.toggle('hidden', !st.optIn);
+      if (join) join.classList.toggle('hidden', !st.agreementAccepted || !!st.optIn);
+    } catch (e) {
+      line.textContent = '读取状态失败：' + e.message;
+    }
+  }
+
   if (!token) {
-    showFatalGate('内部页面加载失败，请重启 BiliLoop。');
+    showFatalGate('页面加载失败，请重启应用。');
   } else {
     refresh();
+    initExperimentConsentUI();
   }
 })();

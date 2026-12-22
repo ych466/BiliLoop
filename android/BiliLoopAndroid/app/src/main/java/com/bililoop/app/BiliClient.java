@@ -522,7 +522,7 @@ public class BiliClient {
 
     /** Cloud watch history; read-only, needs a valid Bilibili login. */
     public synchronized JSONArray history(int limit) throws Exception {
-        if (!hasLoginCookies()) throw new IOException("需要先登录 B 站账号");
+        if (!hasLoginCookies()) throw new IOException("请先登录 B 站账号");
         int ps = Math.max(1, Math.min(30, limit <= 0 ? 20 : limit));
         Map<String, String> params = new LinkedHashMap<>();
         params.put("pn", "1");
@@ -929,10 +929,10 @@ public class BiliClient {
 
     /** Read favorites (default folder first, recent items) for first-round cold start. */
     public synchronized JSONArray favorites(int limit) throws Exception {
-        if (!hasLoginCookies()) throw new IOException("需要先登录 B 站账号");
+        if (!hasLoginCookies()) throw new IOException("请先登录 B 站账号");
         JSONObject nav = getNav();
         JSONObject nd = nav.optJSONObject("data");
-        if (nd == null || !nd.optBoolean("isLogin", false)) throw new IOException("B 站登录已失效，请重新登录");
+        if (nd == null || !nd.optBoolean("isLogin", false)) throw new IOException("B 站登录已失效，请重试");
         long mid = JsonUtil.optLong(nd, "mid", 0);
         ensureWbiKeys();
         Map<String, String> fp = new HashMap<>();
@@ -1012,7 +1012,7 @@ public class BiliClient {
         ensureBuvid();
         JSONObject r = request("GET", "https://passport.bilibili.com/x/passport-login/web/qrcode/generate",
                 null, null, HOME, false);
-        if (JsonUtil.optInt(r, "code", -1) != 0) throw new IOException(apiError(r, "生成登录二维码失败"));
+        if (JsonUtil.optInt(r, "code", -1) != 0) throw new IOException(apiError(r, "生成二维码失败"));
         JSONObject d = r.optJSONObject("data");
         if (d == null) throw new IOException("B站没有返回二维码");
         String url = d.optString("url", "");
@@ -1045,7 +1045,7 @@ public class BiliClient {
             bitmap.recycle();
             return Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
         } catch (Exception e) {
-            throw new IOException("生成二维码图片失败：" + e.getMessage(), e);
+            throw new IOException("二维码生成失败：" + e.getMessage(), e);
         }
     }
 
@@ -1060,7 +1060,7 @@ public class BiliClient {
         JSONObject out = new JSONObject();
         if (topCode != 0 || d == null) {
             out.put("status", "error");
-            out.put("message", apiError(r, "轮询登录状态失败"));
+            out.put("message", apiError(r, "登录状态查询失败"));
             return out;
         }
         int code = JsonUtil.optInt(d, "code", -1);
@@ -1076,10 +1076,10 @@ public class BiliClient {
             out.put("message", "等待扫码");
         } else if (code == 86090) {
             out.put("status", "scanned");
-            out.put("message", "已扫码，请在手机上确认登录");
+            out.put("message", "已扫码，请在手机上确认");
         } else if (code == 86038) {
             out.put("status", "expired");
-            out.put("message", "二维码已过期，请重新生成");
+            out.put("message", "二维码已过期，请刷新");
         } else {
             out.put("status", "error");
             out.put("message", msg.isEmpty() ? "登录状态异常（" + code + "）" : msg);

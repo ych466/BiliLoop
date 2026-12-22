@@ -2,7 +2,10 @@ package com.bililoop.app;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
@@ -13,6 +16,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.webkit.JavascriptInterface;
+import android.webkit.JsResult;
+import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -25,6 +30,7 @@ import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.VideoSize;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DataSpec;
@@ -56,6 +62,7 @@ public class MainActivity extends Activity {
 
     private LoopEngine engine;
     private LocalHttpServer server;
+    private ExperimentManager experiment;
     private WebView webView;
     private ExoPlayer player;
     private PlayerView playerView;
@@ -77,6 +84,8 @@ public class MainActivity extends Activity {
     private boolean pausedByOverlay = false;
     private boolean pausedByLifecycle = false;
     private boolean firstReadyNotified = false;
+    private boolean landscapeFullscreen = false;
+    private int savedSystemUiVisibility = 0;
     private final Handler progressHandler = new Handler(Looper.getMainLooper());
     private final Runnable progressTicker = new Runnable() {
         @Override public void run() {
@@ -133,6 +142,16 @@ public class MainActivity extends Activity {
             @Override public void onIsPlayingChanged(boolean isPlaying) {
                 notifyJs("playing", isPlaying ? "1" : "0");
             }
+            @Override public void onVideoSizeChanged(VideoSize videoSize) {
+                int w = videoSize.width, h = videoSize.height;
+                if (videoSize.unappliedRotationDegrees == 90 || videoSize.unappliedRotationDegrees == 270) {
+                    int tmp = w; w = h; h = tmp;
+                }
+                if (w > 0 && h > 0) {
+                    Log.i(TAG, "videoSize " + w + "x" + h + " bvid=" + currentBvid);
+                    notifyJs("videoSize", w + "x" + h);
+                }
+            }
             @Override public void onPlayerError(PlaybackException error) {
                 Log.w(TAG, "player error: " + error.getErrorCodeName() + " " + error.getMessage());
                 final long seq = playSeq;
@@ -160,6 +179,27 @@ public class MainActivity extends Activity {
         ws.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         ws.setUserAgentString(UA);
         webView.addJavascriptInterface(new PlayerBridge(), "BiliApp");
+        // Without a WebChromeClient, window.confirm() in the bundled UI is
+        // silently treated as cancelled on some Android WebView versions.
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
+                new AlertDialog.Builder(MainActivity.this)
+                        .setMessage(message)
+                        .setPositiveButton(android.R.string.ok, (d, w) -> result.confirm())
+                        .setOnCancelListener(d -> result.cancel())
+                        .show();
+                return true;
+            }
+            @Override public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
+                new AlertDialog.Builder(MainActivity.this)
+                        .setMessage(message)
+                        .setPositiveButton(android.R.string.ok, (d, w) -> result.confirm())
+                        .setNegativeButton(android.R.string.cancel, (d, w) -> result.cancel())
+                        .setOnCancelListener(d -> result.cancel())
+                        .show();
+                return true;
+            }
+        });
         if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0)
             WebView.setWebContentsDebuggingEnabled(true);
         webView.setWebViewClient(new WebViewClient() {
@@ -174,10 +214,12 @@ public class MainActivity extends Activity {
 
         try {
             engine = new LoopEngine(new java.io.File(getFilesDir(), "BiliLoop"));
-            server = new LocalHttpServer(getAssets(), engine);
+            experiment = new ExperimentManager(this, engine);
+            server = new LocalHttpServer(getAssets(), engine, experiment);
             server.start();
             Log.i(TAG, "LOCAL_URL=" + server.accessUrl());
             webView.loadUrl(server.accessUrl());
+            experiment.onAppStart();
         } catch (Exception e) {
             Log.e(TAG, "startup failed", e);
             String html = "<html><body style='background:#09090d;color:#fff;font-family:sans-serif;padding:36px'>" +
@@ -193,6 +235,51 @@ public class MainActivity extends Activity {
         // comes back as "\"true\"". Return a boolean and accept both forms.
         webView.evaluateJavascript("!!(window.onAndroidBack && window.onAndroidBack())", value -> {
             if (value == null || !value.contains("true")) finish();
+        });
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (landscapeFullscreen) applyImmersive(true);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && landscapeFullscreen) applyImmersive(true);
+    }
+
+    private void applyImmersive(boolean on) {
+        View decor = getWindow().getDecorView();
+        if (on) {
+            decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        } else {
+            decor.setSystemUiVisibility(savedSystemUiVisibility);
+        }
+    }
+
+    private void enterLandscapeFullscreen() {
+        runOnUiThread(() -> {
+            if (landscapeFullscreen || isFinishing() || isDestroyed()) return;
+            savedSystemUiVisibility = getWindow().getDecorView().getSystemUiVisibility();
+            landscapeFullscreen = true;
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+            applyImmersive(true);
+            Log.i(TAG, "landscapeFullscreen on");
+        });
+    }
+
+    private void exitLandscapeFullscreen() {
+        runOnUiThread(() -> {
+            if (!landscapeFullscreen || isFinishing() || isDestroyed()) return;
+            landscapeFullscreen = false;
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+            applyImmersive(false);
+            Log.i(TAG, "landscapeFullscreen off");
         });
     }
 
@@ -282,7 +369,6 @@ public class MainActivity extends Activity {
         if (vw != null) try { vw.cancel(); } catch (Exception ignored) {}
         CacheWriter aw = preloadAudioWriter;
         if (aw != null) try { aw.cancel(); } catch (Exception ignored) {}
-        prefetchedUrls.clear();
         final String preloadBvid = bvid;
         final long preloadCid = cid;
         preloadNetwork.execute(() -> preloadNext(token, key, preloadBvid, preloadCid));
@@ -299,6 +385,15 @@ public class MainActivity extends Activity {
             JSONObject urls = engine.bili().playUrls(bvid, cid);
             if (token != preloadGeneration) return;
             prefetchedUrls.put(key, urls);
+            // Do NOT clear the whole map when a newer preload starts: playNative
+            // reads the entry on a background thread, and the next-slide preload
+            // can start on the UI thread before that read. Keep a small bounded
+            // set instead (only when it grows past a handful).
+            if (prefetchedUrls.size() > 12) {
+                for (String oldKey : prefetchedUrls.keySet()) {
+                    if (!key.equals(oldKey)) prefetchedUrls.remove(oldKey);
+                }
+            }
             Log.i(TAG, "preload urls ready bvid=" + bvid + " source=" + urls.optString("source", ""));
             if (mediaCache == null) return;
             String videoUrl = urls.optString("videoUrl", "");
@@ -394,7 +489,7 @@ public class MainActivity extends Activity {
         String videoUrl = urls.optString("videoUrl", "");
         String audioUrl = urls.optString("audioUrl", "");
         currentSource = urls.optString("source", "progressive");
-        if (videoUrl == null || videoUrl.isEmpty()) throw new IllegalArgumentException("没有视频地址");
+        if (videoUrl == null || videoUrl.isEmpty()) throw new IllegalArgumentException("无可用视频地址");
         DataSource.Factory http = mediaCache == null ? newHttpFactory() : newCacheFactory();
         DefaultExtractorsFactory extractors = new DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true);
         ProgressiveMediaSource.Factory sourceFactory = new ProgressiveMediaSource.Factory(http, extractors);
@@ -407,6 +502,7 @@ public class MainActivity extends Activity {
         firstReadyNotified = false;
         player.stop();
         player.clearMediaItems();
+        player.setPlaybackSpeed(1f);
         player.setMediaSource(source);
         player.prepare();
         player.setPlayWhenReady(true);
@@ -425,14 +521,14 @@ public class MainActivity extends Activity {
                     if (seq != playSeq || isFinishing() || isDestroyed()) return;
                     try {
                         startNativePlayback(urls);
-                        notifyJs("fallback", "当前网络下已切换到兼容画质");
+                        notifyJs("fallback", "已切换至兼容画质");
                     } catch (Exception e) {
-                        notifyJs("error", "兼容播放也失败：" + e.getMessage());
+                        notifyJs("error", "兼容播放失败：" + e.getMessage());
                     }
                 });
             } catch (Exception e) {
                 Log.w(TAG, "fallback progressive: " + e.getMessage());
-                notifyJs("error", "高清流加载失败，兼容流也不可用：" + (e.getMessage() == null ? "未知错误" : e.getMessage()));
+                notifyJs("error", "高清与兼容播放均失败：" + (e.getMessage() == null ? "未知错误" : e.getMessage()));
             }
         });
     }
@@ -443,6 +539,7 @@ public class MainActivity extends Activity {
             if (player.getPlayWhenReady()) {
                 pausedByOverlay = true;
                 player.setPlayWhenReady(false);
+                Log.i(TAG, "paused bvid=" + currentBvid);
             }
         });
     }
@@ -453,6 +550,7 @@ public class MainActivity extends Activity {
             if (pausedByOverlay) {
                 pausedByOverlay = false;
                 player.setPlayWhenReady(true);
+                Log.i(TAG, "resumed bvid=" + currentBvid);
             }
         });
     }
@@ -487,6 +585,41 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void resumeVideo() { resumeNative(); }
+
+        @JavascriptInterface
+        public void seekTo(String msText) {
+            final long requested = parseLong(msText);
+            runOnUiThread(() -> {
+                if (player == null) return;
+                try {
+                    long pos = Math.max(0, requested);
+                    long dur = player.getDuration();
+                    if (dur > 0) pos = Math.min(dur, pos);
+                    player.seekTo(pos);
+                    Log.i(TAG, "seekTo bvid=" + currentBvid + " pos=" + pos + " dur=" + dur);
+                } catch (Exception ignored) {}
+            });
+        }
+
+        @JavascriptInterface
+        public void setPlaybackSpeed(String rateText) {
+            float rate = 1f;
+            try { rate = Float.parseFloat(rateText == null ? "1" : rateText.trim()); } catch (Exception ignored) {}
+            final float r = Math.max(0.25f, Math.min(4f, rate));
+            runOnUiThread(() -> {
+                if (player == null) return;
+                try {
+                    player.setPlaybackSpeed(r);
+                    Log.i(TAG, "playbackSpeed rate=" + r);
+                } catch (Exception ignored) {}
+            });
+        }
+
+        @JavascriptInterface
+        public void enterLandscape() { enterLandscapeFullscreen(); }
+
+        @JavascriptInterface
+        public void exitLandscape() { exitLandscapeFullscreen(); }
 
         @JavascriptInterface
         public void stopVideo() { stopNative(); }

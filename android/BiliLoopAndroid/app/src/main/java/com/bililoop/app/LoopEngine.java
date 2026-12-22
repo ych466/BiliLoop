@@ -155,7 +155,7 @@ public class LoopEngine {
                 temp.delete();
             }
         } catch (Exception e) {
-            throw new IllegalStateException("保存本地状态失败：" + e.getMessage(), e);
+            throw new IllegalStateException("保存状态失败：" + e.getMessage(), e);
         }
     }
 
@@ -235,6 +235,11 @@ public class LoopEngine {
                 po.put("number", JsonUtil.optInt(pref, "number", 0));
                 po.put("status", pref.optString("status", ""));
                 po.put("error", pref.optString("error", ""));
+                po.put("phase", pref.optString("phase", ""));
+                po.put("startedAt", JsonUtil.optLong(pref, "startedAt", 0));
+                po.put("finishedAt", JsonUtil.optLong(pref, "finishedAt", 0));
+                po.put("reflectMs", JsonUtil.optLong(pref, "reflectMs", 0));
+                po.put("generateMs", JsonUtil.optLong(pref, "generateMs", 0));
                 JSONObject pr = pref.optJSONObject("round");
                 if (pr != null) {
                     JSONArray modes = new JSONArray();
@@ -255,6 +260,21 @@ public class LoopEngine {
                             hot.put(it.optBoolean("isHot", false));
                         }
                     }
+                    // The frontend can warm up the first video of the prefetched
+                    // next round while the current round's last item is playing.
+                    // Only the first item is exposed (small payload; enough to preload).
+                    if (its != null && its.length() > 0) {
+                        JSONObject first = its.optJSONObject(0);
+                        if (first != null) {
+                            JSONObject fi = new JSONObject();
+                            fi.put("bvid", first.optString("bvid", ""));
+                            fi.put("cid", JsonUtil.optLong(first, "cid", 0));
+                            fi.put("aid", JsonUtil.optLong(first, "aid", 0));
+                            fi.put("title", first.optString("title", ""));
+                            fi.put("durationSec", JsonUtil.optInt(first, "durationSec", 0));
+                            po.put("firstItem", fi);
+                        }
+                    }
                     po.put("modes", modes);
                     po.put("titles", titles);
                     po.put("topics", topics);
@@ -272,6 +292,8 @@ public class LoopEngine {
                 JSONObject r = new JSONObject();
                 r.put("number", JsonUtil.optInt(pending, "number", 0));
                 r.put("isComplete", roundComplete(pending));
+                r.put("goal", pending.optString("goal", ""));
+                r.put("searchSummary", pending.optString("searchSummary", ""));
                 JSONArray arr = new JSONArray();
                 JSONArray items = pending.optJSONArray("items");
                 if (items != null) for (int i = 0; i < items.length(); i++) {
@@ -482,17 +504,26 @@ public class LoopEngine {
     }
 
     public JSONObject feedback(String bvid, int verdict, String source, double watchedSec) throws Exception {
+        return feedbackInternal(bvid, verdict, source, watchedSec, true);
+    }
+
+    /** HTTP path: leave a just-completed round in place until the experiment boundary hook runs. */
+    JSONObject feedbackDeferred(String bvid, int verdict, String source, double watchedSec) throws Exception {
+        return feedbackInternal(bvid, verdict, source, watchedSec, false);
+    }
+
+    private JSONObject feedbackInternal(String bvid, int verdict, String source, double watchedSec, boolean advance) throws Exception {
         if (verdict != 0 && verdict != 1) throw new IllegalArgumentException("verdict 只能是 1 或 0");
         synchronized (lock) {
             JSONObject round = pendingLocked();
-            if (round == null) throw new IllegalStateException("当前没有待评批次，正在准备下一波。");
+            if (round == null) throw new IllegalStateException("暂无待评批次，正在准备下一轮。");
             JSONArray items = round.optJSONArray("items");
             JSONObject item = null;
             if (items != null) for (int i = 0; i < items.length(); i++) {
                 JSONObject it = items.optJSONObject(i);
                 if (it != null && bvid.equalsIgnoreCase(it.optString("bvid", ""))) { item = it; break; }
             }
-            if (item == null) throw new IllegalArgumentException("这条不属于当前批次");
+            if (item == null) throw new IllegalArgumentException("视频不属于当前轮次");
             boolean watchChanged = applyWatchSignal(item, watchedSec);
             if (watchChanged) TasteLedger.applyEvidenceGrade(item);
             boolean like = verdict == 1;
@@ -503,7 +534,7 @@ public class LoopEngine {
                     if (watchChanged) saveLocked();
                     return getUiStateLocked();
                 }
-                if (roundComplete(round)) throw new IllegalStateException("这一轮已完成并提交，不能再改票。");
+                if (roundComplete(round)) throw new IllegalStateException("本轮已提交，无法改票。");
                 item.put("verdict", verdict);
                 item.put("reaction", reaction);
                 item.put("consumptionState", like ? "partial" : "not_started");
@@ -544,8 +575,16 @@ public class LoopEngine {
             ev.put("reaction", reaction);
             ev.put("source", source == null ? "button" : source);
             ledger("mobile_verdict", ev);
-            if (roundComplete(round)) advancePipelineLocked();
+            if (roundComplete(round) && advance) advancePipelineLocked();
             return getUiStateLocked();
+        }
+    }
+
+    /** Called after the experiment layer has handled a just-completed round. */
+    public void continueAfterCompletedFeedback() {
+        synchronized (lock) {
+            JSONObject round = pendingLocked();
+            if (round != null && roundComplete(round)) advancePipelineLocked();
         }
     }
 
@@ -588,10 +627,10 @@ public class LoopEngine {
     public JSONObject undoLastVote() throws Exception {
         synchronized (lock) {
             JSONObject round = pendingLocked();
-            if (round == null) throw new IllegalStateException("当前没有可撤回的票。");
-            if (roundComplete(round)) throw new IllegalStateException("这一轮已完成并提交，不能再撤回。");
+            if (round == null) throw new IllegalStateException("没有可撤回的票。");
+            if (roundComplete(round)) throw new IllegalStateException("本轮已提交，无法撤回。");
             JSONObject item = undoableItemLocked(round);
-            if (item == null) throw new IllegalStateException("这一轮还没有可撤回的票。");
+            if (item == null) throw new IllegalStateException("本轮没有可撤回的票。");
             int oldVerdict = JsonUtil.optInt(item, "verdict", -1);
             int restore = -1;
             JSONObject lv = state.optJSONObject("lastVote");
@@ -625,7 +664,7 @@ public class LoopEngine {
 
     public JSONObject requestGenerate() throws Exception {
         synchronized (lock) {
-            if (!isConfiguredLocked()) throw new IllegalArgumentException("请先在设置里填写云端 API（Base URL、API Key、模型）。");
+            if (!isConfiguredLocked()) throw new IllegalArgumentException("请在设置中配置模型 API。");
             JSONObject pending = pendingLocked();
             if (pending != null) {
                 advancePipelineLocked();
@@ -713,7 +752,7 @@ public class LoopEngine {
         if (pref != null && "generating".equals(pref.optString("status", ""))) {
             try {
                 pref.put("status", "failed");
-                pref.put("error", "上次预取被中断，下一波会重新准备。");
+                pref.put("error", "上次预取中断，将重新准备。");
             } catch (Exception ignored) {}
         }
         advancePipelineLocked();
@@ -835,6 +874,7 @@ public class LoopEngine {
             JSONObject pref = new JSONObject();
             pref.put("number", number);
             pref.put("status", "generating");
+            pref.put("phase", "generating");
             pref.put("startedAt", System.currentTimeMillis());
             pref.put("error", "");
             state.put("prefetch", pref);
@@ -884,7 +924,10 @@ public class LoopEngine {
                 if (pref == null || pref.optInt("number", 0) != number) return;
                 pref.put("round", round);
                 pref.put("status", "ready");
-                pref.put("finishedAt", System.currentTimeMillis());
+                pref.put("phase", "done");
+                long finishedAt = System.currentTimeMillis();
+                pref.put("finishedAt", finishedAt);
+                pref.put("generateMs", Math.max(0, finishedAt - pref.optLong("startedAt", finishedAt)));
                 pref.put("error", "");
                 saveLocked();
                 ledger("agent_generation_trace", new JSONObject().put("round", number).put("trace", JsonUtil.fromStrings(trace)));
@@ -900,6 +943,7 @@ public class LoopEngine {
                 if (pref != null && pref.optInt("number", 0) == number) {
                     try {
                         pref.put("status", "failed");
+                        pref.put("phase", "failed");
                         pref.put("error", errorMessage(e));
                         pref.put("finishedAt", System.currentTimeMillis());
                         saveLocked();
@@ -916,7 +960,7 @@ public class LoopEngine {
     /** Reflection failed-but-continue is deliberate: never lose a completed round's history. */
     private boolean markRoundSubmittedLocked(int number, JSONObject newMemory, String warning, List<String> trace) throws Exception {
         JSONObject live = roundByNumberLocked(number);
-        if (live == null) throw new IllegalStateException("当前批次已不存在");
+        if (live == null) throw new IllegalStateException("当前轮次不存在");
         if (newMemory != null) {
             state.put("memory", newMemory);
             live.put("learned", newMemory.optString("lastLearned", ""));
@@ -990,7 +1034,24 @@ public class LoopEngine {
     private void reflectAndPrefetch(long epoch, JSONObject snap, JSONObject completedSnap, JSONObject cfg) {
         List<String> trace = new ArrayList<>();
         int number = JsonUtil.optInt(completedSnap, "number", 0);
+        final long startedAt = System.currentTimeMillis();
+        long afterReflect = startedAt;
         try {
+            // Publish the background state immediately (not only when ready), so
+            // /api/state can tell reflecting vs generating vs ready.
+            synchronized (lock) {
+                if (epoch != pipelineEpoch) return;
+                if (pendingLocked() != null) {
+                    JSONObject p = new JSONObject();
+                    p.put("number", nextRoundNumberLocked());
+                    p.put("status", "generating");
+                    p.put("phase", "reflecting");
+                    p.put("startedAt", startedAt);
+                    p.put("error", "");
+                    state.put("prefetch", p);
+                    saveLocked();
+                }
+            }
             JSONObject newMemory = null;
             String warning = "";
             try {
@@ -999,27 +1060,41 @@ public class LoopEngine {
                 warning = errorMessage(e);
                 trace.add("reflection failed: " + warning);
             }
+            afterReflect = System.currentTimeMillis();
             JSONObject freshSnap;
             synchronized (lock) {
                 if (epoch != pipelineEpoch) return;
                 markRoundSubmittedLocked(number, newMemory, warning, trace);
                 freshSnap = JsonUtil.copy(state);
+                JSONObject p = state.optJSONObject("prefetch");
+                if (p != null && "generating".equals(p.optString("status", ""))) {
+                    p.put("phase", "generating");
+                    p.put("reflectMs", afterReflect - startedAt);
+                    saveLocked();
+                }
             }
             int next = nextRoundNumber(freshSnap);
             trace.add("prefetch round=" + next + " while watching round " + (number + 1));
             JSONObject nextRound = agent.generateRound(freshSnap, cfg, next, trace);
+            long finishedAt = System.currentTimeMillis();
             synchronized (lock) {
                 if (epoch != pipelineEpoch) return;
                 JSONObject pending = pendingLocked();
                 if (pending != null) {
-                    JSONObject pref = new JSONObject();
+                    JSONObject pref = state.optJSONObject("prefetch");
+                    if (pref == null) {
+                        pref = new JSONObject();
+                        state.put("prefetch", pref);
+                    }
                     pref.put("number", next);
                     pref.put("status", "ready");
+                    pref.put("phase", "done");
                     pref.put("round", nextRound);
-                    pref.put("startedAt", System.currentTimeMillis());
-                    pref.put("finishedAt", System.currentTimeMillis());
+                    pref.put("startedAt", startedAt);
+                    pref.put("reflectMs", afterReflect - startedAt);
+                    pref.put("generateMs", finishedAt - afterReflect);
+                    pref.put("finishedAt", finishedAt);
                     pref.put("error", "");
-                    state.put("prefetch", pref);
                     saveLocked();
                     ledger("agent_generation_trace", new JSONObject().put("round", next).put("trace", JsonUtil.fromStrings(trace)));
                     ledger("round_prefetched", roundSummary(nextRound));
@@ -1029,14 +1104,28 @@ public class LoopEngine {
                 advancePipelineLocked();
             }
         } catch (Exception e) {
+            long failedAt = System.currentTimeMillis();
             synchronized (lock) {
                 if (epoch != pipelineEpoch) return;
-                if (pendingLocked() != null && state.optJSONObject("prefetch") == null) {
+                JSONObject existing = state.optJSONObject("prefetch");
+                if (existing != null && "generating".equals(existing.optString("status", ""))) {
+                    try {
+                        existing.put("status", "failed");
+                        existing.put("phase", "failed");
+                        existing.put("error", errorMessage(e));
+                        existing.put("finishedAt", failedAt);
+                        existing.put("generateMs", Math.max(0, failedAt - afterReflect));
+                        saveLocked();
+                    } catch (Exception ignored) {}
+                } else if (pendingLocked() != null && existing == null) {
                     try {
                         JSONObject pref = new JSONObject();
                         pref.put("number", nextRoundNumberLocked());
                         pref.put("status", "failed");
+                        pref.put("phase", "failed");
                         pref.put("error", errorMessage(e));
+                        pref.put("startedAt", startedAt);
+                        pref.put("finishedAt", failedAt);
                         state.put("prefetch", pref);
                         saveLocked();
                     } catch (Exception ignored) {}
@@ -1109,6 +1198,38 @@ public class LoopEngine {
         String m = e.getMessage();
         if (m == null || m.trim().isEmpty()) m = e.toString();
         return m;
+    }
+
+    /** Hot comments for a video in the current/last rounds; aid is resolved locally (JS longs are unsafe). */
+    public JSONObject getComments(String bvid, int limit) throws Exception {
+        String id = bvid == null ? "" : bvid.trim();
+        if (id.isEmpty()) throw new IllegalArgumentException("缺少 bvid");
+        long aid = 0;
+        synchronized (lock) {
+            JSONArray rounds = state.optJSONArray("rounds");
+            if (rounds != null) {
+                for (int i = rounds.length() - 1; i >= 0 && aid <= 0; i--) {
+                    JSONObject r = rounds.optJSONObject(i);
+                    JSONArray items = r == null ? null : r.optJSONArray("items");
+                    if (items == null) continue;
+                    for (int j = 0; j < items.length(); j++) {
+                        JSONObject it = items.optJSONObject(j);
+                        if (it != null && id.equalsIgnoreCase(it.optString("bvid", ""))) {
+                            aid = JsonUtil.optLong(it, "aid", 0);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (aid <= 0) throw new IllegalArgumentException("未找到视频 aid");
+        JSONArray list = bili.comments(id, aid, limit);
+        JSONObject out = new JSONObject();
+        out.put("ok", true);
+        out.put("bvid", id);
+        out.put("comments", list);
+        out.put("count", list.length());
+        return out;
     }
 
     // ------------------------------------------------------------ account / login

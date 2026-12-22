@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#FFF8FA">
   <title>BiliLoop</title>
 <link rel="icon" href="/brand-icon.png" type="image/png">
-  <link rel="stylesheet" href="/style.css?v=19">
+  <link rel="stylesheet" href="/style.css?v=27">
 </head>
 <body>
   <div id="app">
@@ -22,11 +22,55 @@
         <div class="gate-kicker">为你的口味，找到下一段好看</div>
         <div class="brand-big"><span class="brand-dot"></span>BiliLoop</div>
         <h1 id="gateTitle">一条一条刷。</h1>
-        <p id="gateText">自动播放。只选喜欢 / 不喜欢。<br>不用点开视频，也不用写理由。</p>
+        <p id="gateText">自动播放 · 喜欢 / 不喜欢</p>
         <button id="startBtn" class="primaryBtn" type="button">开始刷</button>
-        <p id="gateHint" class="tiny">点击开始后自动播放，可随时暂停或跳过。</p>
-        <button id="gateSettingsBtn" class="ghostBtn gate-settings" type="button">设置 API</button>
-        <div class="gate-credit">本地运行 · 推荐与记忆只保存在这台手机</div>
+        <p id="gateHint" class="tiny">开始后自动播放，可暂停或跳过</p>
+        <button id="gateSettingsBtn" class="ghostBtn gate-settings" type="button">设置</button>
+        <div class="gate-credit">本地运行 · 数据仅存本机</div>
+      </div>
+    </div>
+
+    <div id="consentOverlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="consentTitle">
+      <div class="consent-card">
+        <div class="consent-kicker">首次使用</div>
+        <h2 id="consentTitle">许可与隐私</h2>
+        <div class="consent-text" tabindex="0">
+          <p><b>非官方项目</b>BiliLoop 是个人开发的非官方 B 站推荐工具，与哔哩哔哩无关联。请遵守 B 站用户协议和当地法律，勿用于批量抓取、自动互动或绕过付费内容。</p>
+          <p><b>模型服务</b>推荐、反思与搜索会将必要的视频信息、偏好摘要、字幕/评论摘录及本轮问题发送至你配置的 OpenAI 兼容模型 API。请确认接受该服务商的隐私条款。</p>
+          <p><b>本地数据</b>API Key、B 站 Cookie、记忆、历史与本地快照默认仅存本机。除主动加入 Agent 改进计划并授权外，不向控制服务器上传内容。</p>
+          <p><b>可选计划</b>默认关闭，可随时退出，不影响其他功能。</p>
+        </div>
+        <label class="consent-check"><input id="consentAgree" type="checkbox"><span>我已阅读并同意《许可与隐私》</span></label>
+        <div class="consent-plan">
+          <label class="consent-check"><input id="consentOptIn" type="checkbox"><span><b>加入 Agent 改进计划</b>（可选，默认关闭）</span></label>
+          <div class="consent-hint">选中后显示上报字段，确认后加入。</div>
+        </div>
+        <div class="consent-actions"><button id="consentContinue" class="primaryBtn" type="button" disabled>同意并继续</button></div>
+        <div id="consentError" class="consent-error"></div>
+        <p class="consent-foot">非官方个人项目，与哔哩哔哩无关联。</p>
+      </div>
+    </div>
+
+    <div id="consentPlanModal" class="hidden" role="dialog" aria-modal="true" aria-labelledby="consentPlanTitle">
+      <div class="consent-card">
+        <div class="consent-kicker">可选 · 随时退出</div>
+        <h2 id="consentPlanTitle">加入 Agent 改进计划</h2>
+        <div class="consent-text" tabindex="0">
+          <p><b>上报字段</b></p>
+          <ul>
+            <li>同意版本 consentVersion、App 版本、平台 android、模型名称、策略框架/能力列表</li>
+            <li>服务端生成的匿名 userId、clientToken（请求凭证；仅保存 token 哈希）</li>
+            <li>实验信息：experimentId、armId、strategyId/version、manifestRevision</li>
+            <li>事件信息：eventId、seq、clientTime、kind</li>
+            <li>每轮结束时：roundId、itemsShown、<b>本轮喜欢数 likeCount</b>、completed</li>
+            <li>本地盲测时：runId</li>
+          </ul>
+          <p><b>不上报：</b>B 站账号/UID、Cookie、API key、观看历史/收藏/稍后再看、搜索词、视频标题/BVID、逐条反馈、推荐理由/Prompt、记忆、评论/弹幕原文；不读取 IMEI、MAC、Android ID。</p>
+        </div>
+        <div class="consent-actions">
+          <button id="consentPlanCancel" class="consent-btn secondary" type="button">暂不加入</button>
+          <button id="consentPlanAccept" class="consent-btn" type="button">同意并加入</button>
+        </div>
       </div>
     </div>
 
@@ -34,10 +78,10 @@
       <div class="loading-inner">
         <img class="loading-cute" src="/elaina-anime-chibi.png" alt="" width="92" height="92">
         <div id="loadingSpinner" class="spinner"></div>
-        <h2 id="loadingTitle">正在找下一波…</h2>
-        <p id="loadingText">Agent 正在真实搜索 B 站并核验候选，通常要几十秒到几分钟。</p>
-        <button id="retryBtn" class="primaryBtn hidden" type="button">再试一次</button>
-        <button id="reloadBtn" class="ghostBtn hidden" type="button">刷新状态</button>
+        <h2 id="loadingTitle">正在生成下一轮…</h2>
+        <p id="loadingText">正在搜索并核验候选，通常需要几十秒到几分钟。</p>
+        <button id="retryBtn" class="primaryBtn hidden" type="button">重试</button>
+        <button id="reloadBtn" class="ghostBtn hidden" type="button">刷新</button>
       </div>
     </div>
 
@@ -51,7 +95,7 @@
           <button id="closeMe" class="sheet-close" type="button">完成</button>
         </header>
         <nav class="sheet-tabs">
-          <button class="sheet-tab active" data-sheet="memory" type="button">记忆</button>
+<button class="sheet-tab active" data-sheet="memory" type="button">Agent</button>
           <button class="sheet-tab" data-sheet="history" type="button">历史</button>
           <button class="sheet-tab" data-sheet="settings" type="button">设置</button>
           <button class="sheet-tab" data-sheet="account" type="button">账号</button>
@@ -61,7 +105,7 @@
           <section id="sheetHistory" class="sheet-panel hidden"></section>
           <section id="sheetSettings" class="sheet-panel hidden">
             <div class="panel-kicker">第三方模型</div>
-            <div class="panel-title">接入你的云端 API</div>
+            <div class="panel-title">模型 API</div>
             <label class="field-label" for="setBase">Base URL</label>
             <input id="setBase" class="field" type="url" inputmode="url" autocomplete="off" placeholder="https://api.deepseek.com/v1">
             <label class="field-label" for="setKey">API Key</label>
@@ -70,49 +114,71 @@
             <input id="setModel" class="field" type="text" autocomplete="off" placeholder="deepseek-chat">
             <div class="field-row">
               <div class="field-col">
-                <label class="field-label" for="setDuration">单条最长（分钟，0=不限）</label>
+                <label class="field-label" for="setDuration">单条最长（分钟，0 为不限）</label>
                 <input id="setDuration" class="field" type="number" min="0" max="180" inputmode="numeric">
               </div>
               <div class="field-col">
                 <label class="field-label" for="setMode">探索档位</label>
                 <select id="setMode" class="field">
-                  <option value="balanced">平衡（2 延续 + 1 边界 + 1 惊喜 + 1 有趣）</option>
-                  <option value="conservative">保守（3 延续 + 1 边界 + 1 有趣）</option>
-                  <option value="curious">好奇（1 延续 + 1 边界 + 1 惊喜 + 2 有趣）</option>
+                  <option value="balanced">平衡（探索 2）</option>
+                  <option value="conservative">保守（探索 1）</option>
+                  <option value="curious">好奇（探索 3）</option>
                 </select>
               </div>
             </div>
-            <label class="check-row"><input id="setWeb" type="checkbox"><span>允许 Agent 联网搜索（Bing）</span></label>
-            <label class="field-label" for="setExtra">额外口味说明（可选，进入核心记忆）</label>
-            <textarea id="setExtra" class="field textarea" rows="3" placeholder="例如：最近周末想轻松一点"></textarea>
-            <label class="field-label" for="setAvoid">排除题材 / UP（可选）</label>
-            <textarea id="setAvoid" class="field textarea" rows="2" placeholder="例如：不想看营销号"></textarea>
+            <label class="check-row"><input id="setWeb" type="checkbox"><span>允许联网搜索</span></label>
+            <label class="field-label" for="setExtra">额外口味说明（可选）</label>
+            <textarea id="setExtra" class="field textarea" rows="3" placeholder="例如：周末想轻松一点"></textarea>
+            <label class="field-label" for="setAvoid">排除题材 / UP</label>
+            <textarea id="setAvoid" class="field textarea" rows="2" placeholder="例如：营销号"></textarea>
             <div class="panel-actions">
-              <button id="saveSettingsBtn" class="pill primary" type="button">保存设置</button>
-              <button id="testSettingsBtn" class="pill" type="button">测试模型连接</button>
+              <button id="saveSettingsBtn" class="pill primary" type="button">保存</button>
+              <button id="testSettingsBtn" class="pill" type="button">测试连接</button>
             </div>
             <div id="settingsStatus" class="panel-status"></div>
-            <p class="panel-note">API Key 只存在本机 App 私有目录；不会进入日志或导出。第三方接口需要兼容 OpenAI Chat Completions + tools。</p>
+            <p class="panel-note">API Key 仅保存在本机，不写入日志或导出。需兼容 OpenAI Chat Completions + tools。</p>
             <div class="panel-actions">
-              <button id="resetExperimentBtn" class="pill danger" type="button">重置实验（保留设置和登录）</button>
+              <button id="resetExperimentBtn" class="pill danger" type="button">重置实验（保留设置与登录）</button>
+            </div>
+            <div class="experiment-setting-card">
+              <div class="field-label">Agent 改进计划（可选）</div>
+              <div id="experimentSettingStatus" class="panel-status">读取中…</div>
+              <div class="panel-actions">
+                <button id="experimentJoinBtn" class="pill primary hidden" type="button">加入计划</button>
+                <button id="experimentRetryBtn" class="pill" type="button">重试连接</button>
+                <button id="experimentLeaveBtn" class="pill" type="button">退出计划</button>
+              </div>
             </div>
           </section>
           <section id="sheetAccount" class="sheet-panel hidden">
             <div class="panel-kicker">B 站账号</div>
-            <div class="panel-title">登录后更懂你</div>
-            <p class="panel-desc">登录只读使用：读取收藏夹做冷启动、提高视频清晰度；不会点赞、评论或修改账号。</p>
-            <div id="accountStatus" class="account-card">读取账号状态…</div>
+            <div class="panel-title">B 站登录（可选）</div>
+            <p class="panel-desc">只读：收藏夹与高清晰度；不点赞、评论或修改账号。</p>
+            <div id="accountStatus" class="account-card">读取中…</div>
             <div id="loginBox" class="login-box hidden">
               <img id="loginQr" class="login-qr" alt="B 站登录二维码">
-              <div id="loginMessage" class="login-message">用哔哩哔哩手机客户端扫码</div>
+              <div id="loginMessage" class="login-message">用哔哩哔哩客户端扫码</div>
             </div>
             <div class="panel-actions">
-              <button id="startLoginBtn" class="pill primary" type="button">生成登录二维码</button>
+              <button id="startLoginBtn" class="pill primary" type="button">生成二维码</button>
               <button id="logoutBtn" class="pill hidden" type="button">退出登录</button>
-              <button id="refreshAccountBtn" class="pill" type="button">刷新状态</button>
+              <button id="refreshAccountBtn" class="pill" type="button">刷新</button>
             </div>
           </section>
         </div>
+      </div>
+    </div>
+
+    <div id="commentSheet" class="comment-sheet hidden" role="dialog" aria-modal="true" aria-label="评论">
+      <div class="comment-panel">
+        <div class="comment-panel-head">
+          <div class="comment-panel-heading">
+            <div class="comment-panel-title">评论</div>
+            <div id="commentVideoTitle" class="comment-panel-sub">评论</div>
+          </div>
+          <button id="closeComments" class="comment-close" type="button">关闭</button>
+        </div>
+        <div id="commentList" class="comment-list"></div>
       </div>
     </div>
   </div>
@@ -135,14 +201,29 @@
           <div class="play-hint"><span class="tiny-spinner"></span>视频加载中</div>
           <iframe class="video-frame" allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
                   allowfullscreen scrolling="no" referrerpolicy="no-referrer"></iframe>
-          <div class="video-progress" aria-hidden="true"><div class="video-progress-fill"></div></div>
-          <div class="video-time" aria-hidden="true">0:00 / 0:00</div>
+          <div class="player-overlay" aria-hidden="true">
+            <div class="player-gesture">
+              <div class="player-gesture-icon"></div>
+              <div class="player-gesture-label"></div>
+            </div>
+          </div>
+          <div class="player-center-state" aria-hidden="true">▶</div>
+          <div class="player-dock">
+            <div class="player-dock-row">
+              <span class="video-time" aria-hidden="true">0:00 / 0:00</span>
+              <div class="player-dock-actions">
+                <button class="player-rotate hidden" type="button" aria-label="横屏全屏">横屏</button>
+              </div>
+            </div>
+            <input class="video-progress-slider" type="range" min="0" max="1000" step="1" value="0" aria-label="播放进度">
+          </div>
         </div>
       </div>
       <div class="meta">
         <h2 class="title"></h2>
         <div class="byline-row">
           <div class="byline"></div>
+          <button class="comments-toggle" type="button">评论</button>
           <button class="why-toggle" type="button" aria-expanded="false">推荐理由</button>
         </div>
         <div class="why hidden"></div>
@@ -151,10 +232,10 @@
         <button class="voteBtn likeBtn" data-vote="1" type="button"><span class="vote-icon">♥</span><span>喜欢</span></button>
         <button class="voteBtn dislikeBtn" data-vote="0" type="button"><span class="vote-icon">✕</span><span>不喜欢</span></button>
       </div>
-      <div class="hint">上滑 = 不喜欢，直接下一条</div>
+      <div class="hint">上滑跳过 · 记为不喜欢</div>
     </section>
   </template>
 
-  <script src="/app.js?v=13" defer></script>
+  <script src="/app.js?v=24" defer></script>
 </body>
 </html>

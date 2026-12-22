@@ -1,0 +1,76 @@
+# BiliLoop control plane
+
+Optional server for **strategy distribution** and **minimal A/B metrics**. It does not call an LLM, search Bilibili, store recommendation context, or upload a user's local snapshot. The Android app works normally without it.
+
+- Python 3.12, standard-library `http.server` + SQLite (WAL). No third-party packages.
+- Client entry: `http://127.0.0.1:8787` in local development, behind HTTPS in production.
+- Admin endpoints use `X-Admin-Token`. Set `BILILOOP_ADMIN_TOKEN` in the server environment, not in the APK or source.
+- `data/`, `build/`, `*.log` and `.deploy/` are local-only and gitignored.
+
+## Run locally
+
+```powershell
+$env:BILILOOP_ADMIN_TOKEN = "<a long random admin secret>"
+python server.py --host 127.0.0.1 --port 8787 --data-dir ./data
+```
+
+or with the helper:
+
+```powershell
+$env:BILILOOP_ADMIN_TOKEN = "<a long random admin secret>"
+.\run.ps1 -Port 8787 -ListenHost 127.0.0.1
+```
+
+For internet use, put it behind an HTTPS reverse proxy. Do not expose the admin API without TLS and a secret token.
+
+## What it does
+
+1. Registers immutable, versioned **strategies** (`framework`, `payload`, `minAppVersion`, `requiredCapabilities`). The server does not interpret the payload; it only stores and delivers it.
+2. Enrolls **anonymous users** (`/v1/client/enroll`): returns one random `userId` and `clientToken`; only the token hash is stored. Later client requests use `Authorization: Bearer <clientToken>`.
+3. Assigns strategies (`/v1/client/sync`): supports `between_user` online assignment and the `local_crossover` plan (the Android client currently implements the online path; local snapshot rollback and crossover UI are not implemented).
+4. Ingests minimal metrics (`/v1/metrics`) and produces per-arm summaries. `round` events carry `roundId`, `itemsShown`, `likeCount`, `completed`; `exposure` carries `strategyId`, `strategyVersion`, `manifestRevision`. Event IDs are idempotent.
+
+The server deliberately does **not** receive: Bilibili account/UID, cookies, API keys, watch history/favorites, search terms, video titles/BVIDs, per-item verdicts, recommendation reasons, prompts, memories, comments or danmaku. It stores strategy/experiment metadata and anonymous event counts only.
+
+## Client API
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| `GET` | `/health` | — | service status |
+| `POST` | `/v1/client/enroll` | — | anonymous `userId` + one-time `clientToken` |
+| `POST` | `/v1/client/sync` | Bearer | manifest revision, safety kill switch, assignment/default strategy |
+| `POST` | `/v1/client/local-crossover` | Bearer | server issues a local run plan (client-side implementation pending) |
+| `POST` | `/v1/metrics` | Bearer | idempotent `exposure` / `round` events |
+
+Assignments are stable for one anonymous user/experiment. A client only applies a new strategy at a safe boundary (before any round or after a completed round), validates framework/version/capabilities, and records whether it was actually applied.
+
+## Admin API (`X-Admin-Token`)
+
+| Method | Path | Purpose |
+|---|---|---|
+| `PUT` | `/v1/admin/strategies/{id}` | register immutable strategy version |
+| `GET` | `/v1/admin/strategies` | list latest strategies |
+| `GET` | `/v1/admin/strategies/{id}` | inspect one strategy |
+| `POST` | `/v1/admin/experiments` | create experiment (`between_user` or `local_crossover`) |
+| `GET` | `/v1/admin/experiments` / `/{id}` | inspect experiments |
+| `POST` | `/v1/admin/experiments/{id}/status` | `running` / `paused` / `stopped` |
+| `GET` | `/v1/admin/experiments/{id}/summary` | per-arm counts |
+| `GET` | `/v1/admin/experiments/{id}/metrics` | raw events (optional arm/kind filters) |
+| `PUT` | `/v1/admin/default` | set a default strategy (blocked while a between-user experiment is running) |
+| `POST` | `/v1/admin/safety` | global `killSwitch` |
+| `DELETE` | `/v1/admin/users/{userId}` | delete one anonymous user and scoped data |
+
+## Notes on experiments
+
+- Primary metric for a recommendation experiment: **likes per round (`likes@5`)**; do not treat rounds as independent samples across a user.
+- `between_user` assigns an arm before generation, based on a stable HMAC bucket. `local_crossover` was designed for author-side blind testing using local snapshots; it is not yet wired into the Android UI.
+- The currently deployed experiment in the v1.19.1 notes is a single-arm baseline (`Base v2`, `explorationMode=balanced`) to validate the pipeline, not a completed two-arm efficacy test.
+- Security boundary: the token protects against one user reporting as another; enrollment rate limiting / Play Integrity and token-at-rest encryption are not implemented yet. Treat this as a personal research control plane, not a hardened multi-tenant service.
+
+## Tests
+
+```powershell
+python -m unittest discover -s tests -p "test_server.py"
+```
+
+or run `python tests/test_server.py`. Tests cover enrollment/token auth, stable assignment, payload hash, idempotent metrics, visibility/kill switch, experiment summary, SQLite persistence and user deletion.
