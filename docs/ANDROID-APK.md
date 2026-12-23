@@ -1,14 +1,24 @@
 # BiliLoop Android APK · 独立手机版
 
-> 版本 **1.16.1** · 包名 `com.bililoop.app` · minSdk 26（Android 8.0+）· targetSdk 34
-> 交付 APK：`dist/BiliLoop-1.16.1.apk`
-> SHA256：`e594fa1f97e7c159a4f5b1cc37523a1c82ce2be00c166968b5d04f1925becda4`
+> 版本 **1.22.3（versionCode 57）** · 包名 `com.bililoop.app` · minSdk 26（Android 8.0+）· targetSdk 34
+> 交付 APK：`BiliLoop-1.22.3.apk`（GitHub Release v1.22.3）
+> SHA256：`7ed9ad57ede4d50df7bf747a4f96828e4e1d139da3bc314a9f7a27e1ded03d8c`
 
 ![BiliLoop Android 全屏竖刷（v1.12.0 粉白主刷屏）](screenshots/android-phone-v1120-pink-feed.png)
 
 <sub>[v1.12.0：粉白首屏](screenshots/android-phone-v1120-pink-gate.png) · [v1.12.0：粉白主刷屏](screenshots/android-phone-v1120-pink-feed.png) · [v1.12.0：粉白记忆](screenshots/android-phone-v1120-pink-memory.png) · [v1.12.0：粉白历史](screenshots/android-phone-v1120-pink-history.png) · [v1.12.0：设置预览](screenshots/android-v1120-pink-settings-preview.png) · [v1.12.0：加载预览](screenshots/android-v1120-pink-loading-preview.png) · [v1.12.0：粉色品牌图标](screenshots/brand-icon-v1120.png) · [v1.11.0：Clean 首屏](screenshots/android-phone-v1110-clean-gate.png) · [v1.11.0：Clean 主刷屏](screenshots/android-phone-v1110-clean-feed.png) · [v1.11.0：Clean 设置](screenshots/android-phone-v1110-clean-settings.png) · [v1.11.0：Clean 记忆](screenshots/android-phone-v1110-clean-memory.png) · [v1.11.0：Clean 历史](screenshots/android-phone-v1110-clean-history.png) · [v1.11.0：加载预览](screenshots/android-v1110-clean-loading-preview.png) · [v1.11.0：品牌图标](screenshots/brand-icon-v1110.png) · [v1.10.0：日漫旧稿](screenshots/android-phone-v1100-anime-gate.png) · [v1.9.0：纸质旧稿](screenshots/android-phone-v190-flat-gate.png) · [v1.7.3：B 站 2233 看板娘](screenshots/android-phone-v173-2233-gate.png) · [v1.7.2：二次元少女看板娘](screenshots/android-phone-v172-girl-gate.png) · [v1.7.1：二次元首屏](screenshots/android-phone-v171-gate.png) · [v1.4.7：播放时间标签](screenshots/android-phone-v147-time.png) · [v1.4.1：视频进度线](screenshots/android-phone-v141-progress.png) · [v1.4.0：点画面暂停](screenshots/android-phone-v140-pause.png) · [v1.3.3：推荐理由默认折叠](screenshots/android-phone-v133-collapsed.png) · [v1.3.2：撤回上一票](screenshots/android-phone-v132-undo.png) · [v1.3.0：预加载命中后的下一条](screenshots/android-phone-v130-swipe.png) · [v1.2.0：预取就绪时进入第 6 轮](screenshots/android-phone-v120-round6.png) · [后台预取时的首屏](screenshots/android-phone-v120-gate.png) · [真机：弹幕+高清 v1.1.2](screenshots/android-phone-danmaku-v112.png) · [v1.1.1 真机](screenshots/android-phone-danmaku.png) · [第 2 轮](screenshots/android-phone-round2.png) · [模拟器：弹幕](screenshots/android-danmaku.png) · [首屏/接入模型](screenshots/android-gate.png) · [我的 · 记忆](screenshots/android-memory.png) · [我的 · 设置](screenshots/android-settings.png) · [B 站扫码登录](screenshots/android-login.png)</sub>
 
 这是一版**不需要电脑、不需要局域网服务器**的独立 Android App。推荐引擎、B 站访问、长期记忆和界面全部在手机里运行。
+
+
+## v1.22.3 更新（启动检查更新 + 不再提醒 + 离线兜底）
+
+- 设置新增第 6 组 **检查更新**：显示当前版本，可手动检查；发现新版可点「下载更新」用系统浏览器打开 APK（不会自动下载/安装）。
+- 每次启动自动检查一次；发现新版弹窗提示。弹窗可勾选 **不再提醒** 关闭启动提醒，之后可在「设置 → 检查更新」重新开启。
+- 更新检查失败（控制面关闭 / 断网）时静默跳过并进入 12 小时冷却；不阻塞启动、不弹报错；手动检查仍可用。
+- A/B 控制面不可用时实验冻结在本地最后状态（保留上次分组 / 默认策略；指标进入本地待发队列并退避），不影响推荐和其他功能。
+- 服务端 v0.4.0：`GET /v1/app/update`、`GET/PUT/DELETE /v1/admin/app-releases`、`GET /downloads/<filename>.apk`；`/health` scope 新增 `app-update`。
+- 验证：control-server 全部测试通过（新增更新登记/检查/APK 下载安全用例）；Gradle assembleRelease 成功；APK Signature v2 通过；`BiliLoop-1.22.3.apk` 已上传 GitHub Release。
 
 ## v1.16.1 更新（轮次过渡 loading 修复 + prefetch 时序可观测性）
 

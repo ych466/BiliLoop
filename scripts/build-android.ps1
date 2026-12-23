@@ -32,7 +32,8 @@ $apk = Join-Path $project 'app\build\outputs\apk\release\app-release.apk'
 if (-not (Test-Path -LiteralPath $apk)) { throw "APK not found: $apk" }
 $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
-$target = Join-Path $dist 'BiliLoop-1.22.0.apk'
+$versionName = (Select-String -Path (Join-Path $project 'app\build.gradle') -Pattern "versionName\s+'([^']+)'").Matches[0].Groups[1].Value
+$target = Join-Path $dist ("BiliLoop-$versionName.apk")
 Copy-Item -LiteralPath $apk -Destination $target -Force
 $hash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
 Write-Host "APK: $target"
