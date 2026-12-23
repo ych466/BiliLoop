@@ -1771,7 +1771,12 @@
   function renderAgentTop(panel, m, st, ex) {
     const traits = Array.isArray(m.traits) ? m.traits : [];
     const hero = el('div', 'agent-hero');
-    hero.appendChild(el('div', 'agent-kicker', 'AGENT · 基线 v2'));
+    hero.appendChild(el('div', 'agent-kicker', 'AGENT · 匿名策略'));
+    const strategyBlock = el('div', 'agent-strategy-block');
+    strategyBlock.appendChild(el('span', 'agent-strategy-label', '当前 Agent 策略匿名 ID'));
+    strategyBlock.appendChild(el('code', 'agent-strategy-id',
+      (ex && ex.strategyAnonId) ? ex.strategyAnonId : '—'));
+    hero.appendChild(strategyBlock);
     hero.appendChild(el('h2', '', '每轮验证一个偏好假设'));
     hero.appendChild(el('p', 'agent-hero-copy', 'TasteLedger v2 · 每轮 5 条 · 异步预取'));
     const facts = el('div', 'agent-facts');
@@ -1829,9 +1834,9 @@
       if (ex.optIn) expText = ex.enrolled
         ? '已加入 · ID ' + String(ex.userId || '').slice(-6)
         : '已同意 · 未连接';
-      if (ex.optIn && ex.enrolled && ex.assignment) {
-        expText += ' · ' + (ex.assignment.strategyLabel || ex.assignment.strategyId || '已分配策略') +
-          (ex.assignmentPending ? '（下轮生效）' : '');
+      if (ex.optIn && ex.enrolled) {
+        const anon = ex.strategyAnonId || ex.pendingStrategyAnonId || '';
+        if (anon) expText += ' · ' + anon + (ex.assignmentPending && !ex.strategyAnonId ? '（下轮生效）' : '');
       }
       liveLine('实验参与', expText);
     }
@@ -2905,6 +2910,9 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
       else if (!st.enrolled) line.textContent = '已同意，未连接' + (st.lastError ? '：' + st.lastError : '。');
       else line.textContent = '已加入 · ID ' + String(st.userId || '').slice(-8) + ' · 待上报 ' + (st.queuedEvents || 0) +
           (st.lastError ? ' · 错误：' + st.lastError : '');
+      const anonEl = document.getElementById('currentStrategyAnonId');
+      if (anonEl) anonEl.textContent = st.strategyAnonId ||
+        ((st.optIn && st.enrolled) ? '同步中…' : '—');
       const retry = document.getElementById('experimentRetryBtn');
       const leave = document.getElementById('experimentLeaveBtn');
       const join = document.getElementById('experimentJoinBtn');

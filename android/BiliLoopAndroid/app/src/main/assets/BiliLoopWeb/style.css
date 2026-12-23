@@ -2587,6 +2587,26 @@ html.immersive .voteBtn { width: 62px; height: 62px; }
 .settings-group-context .context-transfer-card { margin: 10px 0 0; padding: 0; border: 0; background: transparent; }
 .settings-group-experiment .experiment-setting-card { margin-top: 10px; padding-top: 0; border-top: 0; }
 .settings-group-advanced .panel-actions { margin-top: 11px; }
+.current-strategy-block {
+  margin: 2px 0 9px; padding: 10px 11px;
+  border: 1px solid #f2c9dc; border-radius: 13px;
+  background: linear-gradient(135deg, #fff7fb 0%, #f8f3ff 100%);
+}
+.current-strategy-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.current-strategy-label { font-size: 12px; font-weight: 800; color: #7c6273; letter-spacing: .3px; }
+.current-strategy-id {
+  font-family: 'SFMono-Regular', Consolas, monospace; font-size: 18px; font-weight: 800;
+  color: #8f4765; letter-spacing: .4px; background: #ffe8f1;
+  border-radius: 8px; padding: 4px 10px; white-space: nowrap;
+}
+.current-strategy-note { margin-top: 4px; font-size: 10.5px; color: #a18796; }
+.agent-strategy-block { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin: 7px 0 10px; }
+.agent-strategy-label { font-size: 11px; font-weight: 700; color: #8c697c; }
+.agent-strategy-id {
+  font-family: 'SFMono-Regular', Consolas, monospace; font-size: 16px; font-weight: 800;
+  color: #8f4765; background: #ffe8f1; border: 1px solid #ffcbdd;
+  border-radius: 8px; padding: 2px 8px; letter-spacing: .3px;
+}
 .update-setting-card {
   margin-top: 10px; padding: 12px 12px 10px;
   border: 1px solid #f3c9dc; border-radius: 14px;

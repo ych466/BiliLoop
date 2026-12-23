@@ -1,8 +1,8 @@
 # BiliLoop Android APK · 独立手机版
 
-> 版本 **1.22.3（versionCode 57）** · 包名 `com.bililoop.app` · minSdk 26（Android 8.0+）· targetSdk 34
-> 交付 APK：`BiliLoop-1.22.3.apk`（GitHub Release v1.22.3）
-> SHA256：`7ed9ad57ede4d50df7bf747a4f96828e4e1d139da3bc314a9f7a27e1ded03d8c`
+> 版本 **1.22.4（versionCode 58）** · 包名 `com.bililoop.app` · minSdk 26（Android 8.0+）· targetSdk 34
+> 交付 APK：`BiliLoop-1.22.4.apk`（GitHub Release v1.22.4）
+> SHA256：`d9413a49d70741ec8992bcfdb678f40e1079f6b5cd17d86023de4f1e5e7431ec`
 
 ![BiliLoop Android 全屏竖刷（v1.12.0 粉白主刷屏）](screenshots/android-phone-v1120-pink-feed.png)
 
@@ -10,6 +10,14 @@
 
 这是一版**不需要电脑、不需要局域网服务器**的独立 Android App。推荐引擎、B 站访问、长期记忆和界面全部在手机里运行。
 
+
+
+## v1.22.4 更新（当前 Agent 策略匿名 ID）
+
+- 客户端 `/api/experiment/status` 新增 `strategyAnonId`（`ag_` + 策略 payloadHash 前 8 位）；同时不再向客户端界面下发 `strategyLabel` / `strategyId`。
+- Agent 页顶部与「设置 → Agent 改进计划」显示当前生效策略的匿名 ID；盲测期间不展示策略名称。相同策略内容的匿名 ID 相同（如当前 base：`ag_6c7db259`）。
+- 当前生效策略从 `activeAssignment` 或 `activeDefault` 读取；等待安全边界的新策略会带 `pendingStrategyAnonId`。
+- 实机（1.22.4/58）：`assignment:null`、`strategySource:"default"`、`strategyAnonId:"ag_6c7db259"`；status 确认不含 `strategyLabel`/`strategyId`。
 
 ## v1.22.3 更新（启动检查更新 + 不再提醒 + 离线兜底）
 

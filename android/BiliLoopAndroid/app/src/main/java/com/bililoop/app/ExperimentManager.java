@@ -109,6 +109,13 @@ final class ExperimentManager {
                 && !prefs.getString("clientToken", "").isEmpty();
     }
 
+    /** Content-addressed blind id: same strategy payload/version -> same code. */
+    private static String strategyAnonId(JSONObject strategy) {
+        if (strategy == null) return "";
+        String hash = strategy.optString("payloadHash", "");
+        return hash.length() >= 8 ? "ag_" + hash.substring(0, 8) : "";
+    }
+
     JSONObject status() {
         JSONObject o = new JSONObject();
         try {
@@ -133,15 +140,40 @@ final class ExperimentManager {
                 pending = !assignment.isEmpty();
             }
             o.put("assignmentPending", pending);
+            // The *currently effective* strategy is either the last safely
+            // applied experiment assignment, or the last applied default
+            // strategy. Never expose its label/id to the blind-test UI.
+            JSONObject activeStrategy = null;
+            String activeSource = "";
+            String activeAssignment = prefs.getString("activeAssignment", "");
+            if (!activeAssignment.isEmpty()) {
+                JSONObject a = new JSONObject(activeAssignment);
+                JSONObject st = a.optJSONObject("strategy");
+                if (st != null) { activeStrategy = st; activeSource = "assignment"; }
+            }
+            if (activeStrategy == null) {
+                String activeDefault = prefs.getString("activeDefault", "");
+                if (!activeDefault.isEmpty()) {
+                    activeStrategy = new JSONObject(activeDefault);
+                    activeSource = "default";
+                }
+            }
+            String activeAnon = strategyAnonId(activeStrategy);
+            o.put("strategyAnonId", activeAnon);
+            o.put("strategySource", activeSource);
+            String pendingAnon = "";
+            if (pending) {
+                JSONObject pa = new JSONObject(assignment);
+                pendingAnon = strategyAnonId(pa.optJSONObject("strategy"));
+            }
+            o.put("pendingStrategyAnonId", pendingAnon);
             if (!assignment.isEmpty()) {
                 JSONObject a = new JSONObject(assignment);
                 JSONObject pub = new JSONObject();
                 JSONObject st = a.optJSONObject("strategy");
                 pub.put("experimentId", a.optString("experimentId", ""));
                 pub.put("armId", a.optString("armId", ""));
-                pub.put("strategyId", st == null ? "" : st.optString("id", ""));
-                pub.put("strategyLabel", st == null ? "" : st.optString("label", st.optString("id", "")));
-                pub.put("strategyVersion", st == null ? "" : st.optString("version", ""));
+                pub.put("strategyAnonId", strategyAnonId(st));
                 o.put("assignment", pub);
             } else {
                 o.put("assignment", JSONObject.NULL);
