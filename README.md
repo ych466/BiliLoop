@@ -6,7 +6,7 @@
 
 欢迎关注：[https://space.bilibili.com/74110886?spm_id_from=333.1365.0.0](https://space.bilibili.com/74110886?spm_id_from=333.1365.0.0)
 
-**当前源码版本：v1.22.4（versionCode 58）** · Android 8.0+ · 推荐逻辑与记忆都在手机本地运行 · 非官方开源项目，与哔哩哔哩官方无关联。
+**当前源码版本：v1.23.0（versionCode 59）** · Android 8.0+ · 推荐逻辑与记忆都在手机本地运行 · 非官方开源项目，与哔哩哔哩官方无关联。
 
 <p>
   <img src="docs/screenshots/android-phone-v1194-gate.png" width="330" alt="BiliLoop 开始页">
@@ -82,6 +82,15 @@
 - 只向更新接口发送当前 `versionCode` / `versionName` / `platform`，不发送账号、API Key、Cookie 或浏览数据。
 - Agent 页与「设置 → Agent 改进计划」显示当前生效策略的**匿名 ID**（例如 `ag_6c7db259`，由策略 payloadHash 前 8 位生成）。盲测期间不展示策略名称/策略 ID；相同内容的策略得到相同匿名 ID。
 - **服务端不可达 / 断网**：启动检查静默失败并进入 12 小时冷却，不弹窗、不卡启动；手动检查仍可用。没有控制面时，推荐、B 站功能、历史与本地设置照常工作；A/B 实验只是**冻结**（保留上次分组 / 默认策略，待发指标留在本机队列），不影响正常使用。
+
+### 8. 方法脚本实验（MethodScript · v1.23.0）
+
+v1.23.0 起，客户端内置 Rhino 方法脚本运行时（`bililoop.methodscript/v1`）。以后新方法可以**只推策略**：服务端下发 JS 脚本，脚本通过 `ctx.llm` / `ctx.tool` / `ctx.plan` / `ctx.state` 编排搜索、核验、重排、critic、记忆读取等步骤，再交给现有硬校验。详见 [METHODSCRIPT.md](docs/METHODSCRIPT.md)。
+
+- 需 `requiredCapabilities: ["strategy-script.v1"]`、`minAppVersion: "1.23.0"`。
+- 脚本失败/超时/校验不通过 → 当前轮自动回退 base；客户端另有实验前快照 + 「设置 → Agent 改进计划 → 回滚到 base 方法」。
+- 旧 v2-settings / v3-method 继续可用；不支持的新模态/外部模型仍需新增 host capability（需一次客户端升级）。
+- 目前只支持同步 JS 与现有 ctx 能力；v2/v3 策略不要求升级说明。
 
 ### 从源码构建
 

@@ -8,6 +8,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -38,8 +40,12 @@ final class ExperimentManager {
     static final String BASE_URL = "https://bili.tcraft.xyz:33106";
     static final String CONSENT_VERSION = "2026-12-22.1";
     private static final String PREFS = "bililoop_experiment";
-    private static final String[] SUPPORTED_FRAMEWORKS = {"bililoop.v2-settings", "bililoop.v3-method"};
-    private static final String[] CAPABILITIES = {"strategy-settings.v1", "strategy-method.v1", "consent.v1"};
+    private static final String[] SUPPORTED_FRAMEWORKS = {
+            "bililoop.v2-settings", "bililoop.v3-method", "bililoop.methodscript/v1"
+    };
+    private static final String[] CAPABILITIES = {
+            "strategy-settings.v1", "strategy-method.v1", "strategy-script.v1", "consent.v1"
+    };
     private static final String[] APPLY_KEYS = {
             "explorationMode", "extraPreferenceNote", "avoidTopics",
             "maxDurationMinutes", "enableWebSearch"
@@ -47,6 +53,14 @@ final class ExperimentManager {
     private static final String[] METHOD_KEYS = {
             "methodId", "methodInstructions", "methodModeSlots", "methodTemperature"
     };
+    private static final String[] SCRIPT_PAYLOAD_KEYS = {
+            "methodId", "script", "params", "timeoutMs", "methodTemperature"
+    };
+    private static final String[] SCRIPT_KEYS = {
+            "methodScript", "methodScriptId", "methodScriptHash",
+            "methodScriptParams", "methodScriptTimeoutMs"
+    };
+    private static final int MAX_SCRIPT_CHARS = 64000;
     private static final int MAX_QUEUE = 500;
     private static final long[] QUEUE_RETRY_MS = {60_000L, 300_000L, 1_800_000L, 7_200_000L};
 
@@ -102,6 +116,86 @@ final class ExperimentManager {
 
     private boolean optedIn() {
         return agreementAccepted() && prefs.getBoolean("optIn", false);
+    }
+
+    private File experimentSnapshotFile() {
+        File dir = new File(ctx.getFilesDir(), "BiliLoop");
+        if (!dir.exists()) dir.mkdirs();
+        return new File(dir, "experiment_base_snapshot.json");
+    }
+
+    /** Save the pre-experiment context before the first arm of an experiment is applied. */
+    private void captureExperimentBaselineSnapshot(String experimentId) {
+        try {
+            JSONObject bundle = engine.exportContextBundle();
+            File target = experimentSnapshotFile();
+            File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(bundle.toString().getBytes(StandardCharsets.UTF_8));
+                out.getFD().sync();
+            }
+            if (!tmp.renameTo(target)) {
+                try (FileOutputStream out = new FileOutputStream(target)) {
+                    out.write(bundle.toString().getBytes(StandardCharsets.UTF_8));
+                }
+                tmp.delete();
+            }
+            prefs.edit().putString("snapshotExperimentId", experimentId)
+                    .putLong("snapshotAt", System.currentTimeMillis()).apply();
+        } catch (Exception e) {
+            setLastError(e);
+        }
+    }
+
+    private String readText(File f) {
+        try (InputStream in = new java.io.FileInputStream(f)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] b = new byte[8192]; int n;
+            while ((n = in.read(b)) > 0) out.write(b, 0, n);
+            return out.toString("UTF-8");
+        } catch (Exception e) { return ""; }
+    }
+
+    /**
+     * Emergency rollback: stop taking part in experiments, restore the
+     * pre-experiment memory/history snapshot and baseline settings, and return
+     * to the immutable base method. Bilibili login and API key are preserved.
+     */
+    JSONObject rollbackToBase(String reason) {
+        String baseline = prefs.getString("baselineSettings", "");
+        String snapText = readText(experimentSnapshotFile());
+        boolean contextRestored = false;
+        try {
+            if (!snapText.isEmpty()) {
+                engine.importContextBundle(new JSONObject(snapText));
+                contextRestored = true;
+            }
+            if (!baseline.isEmpty()) {
+                engine.saveSettings(baselineWithLocal(new JSONObject(baseline)));
+            } else {
+                engine.saveSettings(baselineWithLocal(null));
+            }
+            prefs.edit().putBoolean("optIn", false).putLong("optInAt", 0)
+                    .remove("activeAssignment").remove("pendingAssignment")
+                    .remove("activeDefault").remove("pendingDefault")
+                    .remove("baselineSettings").remove("pendingRestore")
+                    .remove("activeAssignment")
+                    .putBoolean("pendingRestore", false)
+                    .putString("lastError", "已回滚到 base 方法" + (reason == null || reason.isEmpty() ? "" : "：" + reason))
+                    .apply();
+            clearQueue();
+            experimentSnapshotFile().delete();
+            prefs.edit().remove("snapshotExperimentId").apply();
+        } catch (Exception e) {
+            setLastError(e);
+        }
+        JSONObject out = status();
+        try {
+            out.put("ok", true);
+            out.put("contextRestored", contextRestored);
+            out.put("reason", reason == null ? "" : reason);
+        } catch (Exception ignored) {}
+        return out;
     }
 
     private boolean hasClient() {
@@ -361,6 +455,10 @@ final class ExperimentManager {
                 JSONObject a = new JSONObject(pendingAssignment);
                 JSONObject strategy = a.optJSONObject("strategy");
                 if (strategy == null) throw new IOException("分组缺少 strategy");
+                String expId = a.optString("experimentId", "");
+                if (!expId.isEmpty() && !expId.equals(prefs.getString("snapshotExperimentId", ""))) {
+                    captureExperimentBaselineSnapshot(expId);
+                }
                 JSONObject baseForArm = baselineSettingsObj == null ? engine.getSettings() : baselineSettingsObj;
                 if (applyStrategy(strategy, baseForArm)) {
                     prefs.edit().putString("activeAssignment", a.toString())
@@ -411,7 +509,8 @@ final class ExperimentManager {
     private boolean applyStrategy(JSONObject strategy, JSONObject baseline) {
         String framework = strategy.optString("framework", "");
         boolean methodLayer = "bililoop.v3-method".equals(framework);
-        if (!"bililoop.v2-settings".equals(framework) && !methodLayer) {
+        boolean scriptLayer = "bililoop.methodscript/v1".equals(framework);
+        if (!"bililoop.v2-settings".equals(framework) && !methodLayer && !scriptLayer) {
             setErrorText("App 不支持策略框架：" + framework);
             return false;
         }
@@ -436,6 +535,7 @@ final class ExperimentManager {
             java.util.List<String> allowed = java.util.Arrays.asList(APPLY_KEYS);
             java.util.List<String> allowedAll = new java.util.ArrayList<>(allowed);
             if (methodLayer) allowedAll.addAll(java.util.Arrays.asList(METHOD_KEYS));
+            if (scriptLayer) allowedAll.addAll(java.util.Arrays.asList(SCRIPT_PAYLOAD_KEYS));
             for (java.util.Iterator<String> it = payload.keys(); it.hasNext(); ) {
                 String key = it.next();
                 if (!allowedAll.contains(key)) {
@@ -489,12 +589,61 @@ final class ExperimentManager {
                     }
                 }
             }
+            if (scriptLayer) {
+                Object mid = payload.opt("methodId");
+                if (!(mid instanceof String) || ((String) mid).trim().isEmpty()
+                        || ((String) mid).trim().length() > 80
+                        || ((String) mid).trim().matches(".*[\\r\\n].*")) {
+                    setErrorText("MethodScript 需要 1–80 字单行 methodId");
+                    return false;
+                }
+                Object script = payload.opt("script");
+                if (!(script instanceof String) || ((String) script).trim().isEmpty()
+                        || ((String) script).length() > MAX_SCRIPT_CHARS) {
+                    setErrorText("MethodScript 需要 1–" + MAX_SCRIPT_CHARS + " 字 script");
+                    return false;
+                }
+                if (payload.has("params") && !(payload.opt("params") instanceof JSONObject)) {
+                    setErrorText("MethodScript params 必须是对象");
+                    return false;
+                }
+                if (payload.has("timeoutMs")) {
+                    Object tv = payload.opt("timeoutMs");
+                    if (!(tv instanceof Number) || ((Number) tv).doubleValue() != ((Number) tv).intValue()
+                            || ((Number) tv).intValue() < 1000 || ((Number) tv).intValue() > 180000) {
+                        setErrorText("MethodScript timeoutMs 必须在 1000–180000 之间");
+                        return false;
+                    }
+                }
+                if (payload.has("methodTemperature")) {
+                    Object rawTemp = payload.opt("methodTemperature");
+                    if (!(rawTemp instanceof Number) || Double.isNaN(((Number) rawTemp).doubleValue())
+                            || ((Number) rawTemp).doubleValue() < 0 || ((Number) rawTemp).doubleValue() > 1.5) {
+                        setErrorText("methodTemperature 必须在 0–1.5 之间");
+                        return false;
+                    }
+                }
+            }
             JSONObject merged = new JSONObject((baseline == null ? engine.getSettings() : baseline).toString());
             for (String k : APPLY_KEYS) {
                 if (payload.has(k)) merged.put(k, payload.get(k));
             }
             if (methodLayer) {
                 for (String k : METHOD_KEYS) if (payload.has(k)) merged.put(k, payload.get(k));
+            }
+            if (!scriptLayer) {
+                // Removing the keys from the merged policy makes ordinary
+                // experiment arms and a base rollback stop executing any script.
+                for (String k : SCRIPT_KEYS) merged.remove(k);
+            } else {
+                merged.put("methodScript", payload.optString("script", ""));
+                merged.put("methodScriptId", payload.optString("methodId", "").trim());
+                merged.put("methodScriptHash", strategy.optString("payloadHash", ""));
+                Object params = payload.opt("params");
+                merged.put("methodScriptParams", params instanceof JSONObject ? params.toString() : "{}");
+                Object tv = payload.opt("timeoutMs");
+                merged.put("methodScriptTimeoutMs", tv instanceof Number ? ((Number) tv).intValue() : 120000);
+                if (payload.has("methodTemperature")) merged.put("methodTemperature", payload.get("methodTemperature"));
             }
             // A baseline is a snapshot of experiment-managed fields only. The user
             // may have configured their API Key, chosen a UI mode or finished the
@@ -513,6 +662,7 @@ final class ExperimentManager {
     private static boolean isManagedSetting(String key) {
         for (String k : APPLY_KEYS) if (k.equals(key)) return true;
         for (String k : METHOD_KEYS) if (k.equals(key)) return true;
+        for (String k : SCRIPT_KEYS) if (k.equals(key)) return true;
         return false;
     }
 

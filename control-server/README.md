@@ -11,6 +11,8 @@ Optional server for **strategy distribution** and **minimal A/B metrics**. It do
 
 **v0.4.0 additions:** app release registry and update check — public `GET /v1/app/update`, admin `/v1/admin/app-releases`, and APK streaming from `data/apk/`. The process scope now includes `app-update`.
 
+**v0.5.0 additions:** `bililoop.methodscript/v1` payload validation (script ≤64000, requires `strategy-script.v1`, params/timeout limits) and client MethodScript runtime + rollback; v2-settings/v3-method unchanged.
+
 ## Run locally
 
 ```powershell

@@ -1,8 +1,8 @@
 # BiliLoop Android APK · 独立手机版
 
-> 版本 **1.22.4（versionCode 58）** · 包名 `com.bililoop.app` · minSdk 26（Android 8.0+）· targetSdk 34
-> 交付 APK：`BiliLoop-1.22.4.apk`（GitHub Release v1.22.4）
-> SHA256：`d9413a49d70741ec8992bcfdb678f40e1079f6b5cd17d86023de4f1e5e7431ec`
+> 版本 **1.23.0（versionCode 59）** · 包名 `com.bililoop.app` · minSdk 26（Android 8.0+）· targetSdk 34
+> 交付 APK：`BiliLoop-1.23.0.apk`（GitHub Release v1.23.0）
+> SHA256：`d4358a440c318c4f00098c7e10be5c6a7ffedc50d68d92c01db8e02586ba0b06`
 
 ![BiliLoop Android 全屏竖刷（v1.12.0 粉白主刷屏）](screenshots/android-phone-v1120-pink-feed.png)
 
@@ -11,6 +11,16 @@
 这是一版**不需要电脑、不需要局域网服务器**的独立 Android App。推荐引擎、B 站访问、长期记忆和界面全部在手机里运行。
 
 
+
+
+## v1.23.0 更新（MethodScript 方法运行时 + 回滚）
+
+- 客户端内置 Rhino 沙箱：`bililoop.methodscript/v1` 支持服务端下发同步 JS 方法脚本；`ctx.llm` / `ctx.tool` / `ctx.plan` / `ctx.state` / `ctx.favorites` / `ctx.trace`，返回 submit_batch 同构对象，仍走原有硬校验。
+- 服务端 `validate_strategy_payload` 增加方法脚本校验（能力/大小/params/timeout），health `0.5.0`；`requiredCapabilities` 必须含 `strategy-script.v1`。
+- 安全：ClassShutter 全禁 Java 访问；指令数观察器超时强杀；LLM/工具调用预算（默认 24/70）；超时/异常/校验失败当轮自动回退 base。
+- 回滚备份：首次进入实验臂前保存 `experiment_base_snapshot.json`（上下文 bundle）；设置新增「回滚到 base 方法」；`/api/experiment/rollback` 恢复快照+baseline settings、停止参与并清队列。
+- 体积：1.23.0 APK 7,814,242 B（1.22.4: 7,238,869 B，+575,373 B / +7.9%）。
+- 验证：Rhino JVM 测试通过（ctx 调用/JSON/超时/Java 禁止）；Gradle assembleRelease + v2 签名通过；control-server 全测通过。
 
 ## v1.22.4 更新（当前 Agent 策略匿名 ID）
 

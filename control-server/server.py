@@ -30,7 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-SERVER_VERSION = "0.4.0"
+SERVER_VERSION = "0.5.0"
 SERVICE = "bililoop-control-server"
 SCOPE = ["strategy-update", "metrics-ingest", "app-update"]
 MAX_BODY = 4 * 1024 * 1024
@@ -80,12 +80,16 @@ def validate_strategy_payload(framework: str, payload: dict, required_caps: list
     does not own). Invalid known payloads must fail at publish time, not become
     silent no-op arms counted as exposure.
     """
-    if framework not in ("bililoop.v2-settings", "bililoop.v3-method"):
+    script_framework = "bililoop.methodscript/v1"
+    if framework not in ("bililoop.v2-settings", "bililoop.v3-method", script_framework):
         return
+    allowed = set(V2_SETTINGS_KEYS)
+    if framework == "bililoop.v3-method":
+        allowed |= METHOD_KEYS
+    if framework == script_framework:
+        allowed |= {"methodId", "script", "params", "timeoutMs", "methodTemperature"}
     for key in payload:
-        if key not in V2_SETTINGS_KEYS and not (
-            framework == "bililoop.v3-method" and key in METHOD_KEYS
-        ):
+        if key not in allowed:
             raise HttpError(400, f"{framework} does not allow payload field: {key}")
     if "explorationMode" in payload and payload["explorationMode"] not in ("balanced", "conservative", "curious"):
         raise HttpError(400, "explorationMode must be balanced|conservative|curious")
@@ -98,6 +102,28 @@ def validate_strategy_payload(framework: str, payload: dict, required_caps: list
     for key in ("extraPreferenceNote", "avoidTopics"):
         if key in payload and (not isinstance(payload[key], str) or len(payload[key]) > 2000):
             raise HttpError(400, f"{key} must be a string of at most 2000 chars")
+    if framework == script_framework:
+        if "strategy-script.v1" not in required_caps:
+            raise HttpError(400, "bililoop.methodscript/v1 requires requiredCapabilities to include strategy-script.v1")
+        mid = payload.get("methodId")
+        if not isinstance(mid, str) or not (1 <= len(mid.strip()) <= 80) or "\n" in mid or "\r" in mid:
+            raise HttpError(400, "methodId must be a single-line string of 1..80 chars")
+        script = payload.get("script")
+        if not isinstance(script, str) or not script.strip() or len(script) > 64000:
+            raise HttpError(400, "script must be a non-empty string of at most 64000 chars")
+        if "params" in payload and not isinstance(payload["params"], dict):
+            raise HttpError(400, "params must be an object")
+        if "params" in payload and len(canonical(payload["params"])) > 4096:
+            raise HttpError(400, "params must serialize to at most 4096 chars")
+        if "timeoutMs" in payload:
+            tv = payload["timeoutMs"]
+            if isinstance(tv, bool) or not isinstance(tv, int) or not (1000 <= tv <= 180000):
+                raise HttpError(400, "timeoutMs must be an integer in 1000..180000")
+        if "methodTemperature" in payload:
+            temp = payload["methodTemperature"]
+            if isinstance(temp, bool) or not isinstance(temp, (int, float)) or not (0 <= temp <= 1.5):
+                raise HttpError(400, "methodTemperature must be a number in 0..1.5")
+        return
     if framework != "bililoop.v3-method":
         return
     if "strategy-method.v1" not in required_caps:

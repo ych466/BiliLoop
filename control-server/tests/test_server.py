@@ -99,7 +99,7 @@ def main() -> int:
     try:
         srv.start()
         h = srv.ok("GET", "/health")
-        assert h["scope"] == ["strategy-update", "metrics-ingest", "app-update"] and h["version"] == "0.4.0"
+        assert h["scope"] == ["strategy-update", "metrics-ingest", "app-update"] and h["version"] == "0.5.0"
         assert srv.call("POST", "/v1/generate", {})[0] == 404
         assert srv.call("GET", "/v1/state")[0] == 404
         assert srv.call("POST", "/v1/snapshots", {})[0] == 404
@@ -144,6 +144,25 @@ def main() -> int:
             assert rr.headers.get("Content-Type") == "application/vnd.android.package-archive"
         srv.err(404, "GET", "/downloads/..%2Fsecret.apk")
         print("PASS app update registry/check + APK download safety")
+
+        # --- methodscripts: v4 pipeline compatibility layer ---
+        script_body = {
+            "version": "1", "framework": "bililoop.methodscript/v1",
+            "label": "script smoke", "description": "validation smoke",
+            "payload": {"methodId": "script-smoke", "script": "function run(ctx){ return ctx.plan; }", "params": {"x": 1}},
+            "minAppVersion": "1.23.0", "requiredCapabilities": ["strategy-script.v1"],
+        }
+        srv.err(400, "PUT", "/v1/admin/strategies/script-bad", {
+            **script_body, "requiredCapabilities": ["strategy-settings.v1"],
+        }, admin=True)
+        srv.err(400, "PUT", "/v1/admin/strategies/script-bad", {
+            **script_body, "payload": {"methodId": "script-bad", "script": "x" * 64001},
+        }, admin=True)
+        bad_params = dict(script_body); bad_params["payload"] = {**script_body["payload"], "params": []}
+        srv.err(400, "PUT", "/v1/admin/strategies/script-bad", bad_params, admin=True)
+        st_script = srv.ok("PUT", "/v1/admin/strategies/script-smoke", script_body, admin=True)["strategy"]
+        assert st_script["id"] == "script-smoke" and st_script["payloadHash"]
+        print("PASS methodscript strategy validation (capability + size + schema)")
 
         # Admin auth required
         srv.err(401, "GET", "/v1/admin/strategies")

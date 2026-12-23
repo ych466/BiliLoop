@@ -2873,6 +2873,15 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
         refreshExperimentSettingUI();
       } catch (e) { showToast('退出失败：' + e.message); }
     });
+    document.getElementById('experimentRollbackBtn').addEventListener('click', async () => {
+      if (!window.confirm('回滚到 base 方法？将停止参与实验，恢复实验前的记忆快照与设置，并回到 base 策略。B站登录与模型 API Key 不会受影响。')) return;
+      try {
+        const r = await api('/api/experiment/rollback', { method: 'POST', body: JSON.stringify({ reason: 'manual' }) });
+        showToast(r && r.contextRestored ? '已回滚到 base 方法（已恢复实验前快照）' : '已回滚到 base 方法');
+        refreshExperimentSettingUI();
+        refresh();
+      } catch (e) { showToast('回滚失败：' + e.message); }
+    });
     document.getElementById('experimentJoinBtn').addEventListener('click', () => {
       rejoinPending = true;
       planAccepted = false;
@@ -2919,6 +2928,8 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
       if (retry) retry.classList.toggle('hidden', !st.optIn);
       if (leave) leave.classList.toggle('hidden', !st.optIn);
       if (join) join.classList.toggle('hidden', !st.agreementAccepted || !!st.optIn);
+      const rollback = document.getElementById('experimentRollbackBtn');
+      if (rollback) rollback.classList.toggle('hidden', !st.optIn);
     } catch (e) {
       line.textContent = '读取状态失败：' + e.message;
     }

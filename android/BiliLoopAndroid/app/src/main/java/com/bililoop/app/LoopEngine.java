@@ -120,6 +120,11 @@ public class LoopEngine {
         s.put("methodInstructions", "");
         s.put("methodModeSlots", new JSONArray());
         s.put("methodTemperature", 0.6);
+        s.put("methodScript", "");
+        s.put("methodScriptId", "");
+        s.put("methodScriptHash", "");
+        s.put("methodScriptParams", "{}");
+        s.put("methodScriptTimeoutMs", 120000);
         s.put("immersiveMode", false);
         s.put("immersiveChosen", false);
         s.put("setupGuideDone", false);

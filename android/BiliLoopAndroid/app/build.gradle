@@ -16,8 +16,8 @@ android {
         applicationId 'com.bililoop.app'
         minSdk 26
         targetSdk 34
-        versionCode 58
-        versionName '1.22.4'
+        versionCode 59
+        versionName '1.23.0'
     }
 
     signingConfigs {
@@ -59,4 +59,6 @@ dependencies {
     implementation 'androidx.media3:media3-exoplayer:1.4.1'
     implementation 'androidx.media3:media3-ui:1.4.1'
     implementation 'com.google.zxing:core:3.5.3'
+    // Sandboxed MethodScript runtime for server-pushed recommendation methods.
+    implementation 'org.mozilla:rhino:1.7.15'
 }

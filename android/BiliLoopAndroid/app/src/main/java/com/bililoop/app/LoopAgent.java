@@ -31,6 +31,14 @@ class LoopAgent {
     JSONObject generateRound(JSONObject state, JSONObject settings, int roundNumber, List<String> trace) throws Exception {
         JSONObject plan = TasteLedger.buildPlan(state, roundNumber, settings);
         List<String> requiredModes = TasteLedger.modesFromPlan(plan);
+        String methodScript = settings.optString("methodScript", "");
+        if (!methodScript.trim().isEmpty()) {
+            try {
+                return generateScriptedRound(state, settings, roundNumber, plan, requiredModes, trace, methodScript);
+            } catch (Exception scriptError) {
+                trace.add("methodscript fallback to base: " + scriptError.getMessage());
+            }
+        }
         JSONObject memory = state.optJSONObject("memory");
         HashSet<String> seen = new HashSet<>();
         JSONArray oldRounds = state.optJSONArray("rounds");
@@ -402,6 +410,125 @@ class LoopAgent {
             return out;
         }
         throw new IOException("未知工具：" + name);
+    }
+
+    /**
+     * Execute a server-pushed MethodScript (Rhino sandbox) for this round.
+     * The script talks to the host synchronously via ctx (llm/tool/state),
+     * returns a submit_batch-shaped object, and still passes the SAME hard
+     * validation as the built-in agent. Any failure here is caught by
+     * generateRound which falls back to the normal base flow for this round.
+     */
+    private JSONObject generateScriptedRound(JSONObject state, JSONObject settings, int roundNumber,
+                                             JSONObject plan, List<String> requiredModes,
+                                             List<String> trace, String script) throws Exception {
+        final Map<String, JSONObject> candidates = new LinkedHashMap<>();
+        final Map<String, JSONObject> details = new LinkedHashMap<>();
+        final Set<String> seen = new HashSet<>();
+        JSONArray oldRounds = state.optJSONArray("rounds");
+        if (oldRounds != null) {
+            for (int i = 0; i < oldRounds.length(); i++) {
+                JSONObject r = oldRounds.optJSONObject(i);
+                JSONArray its = r == null ? null : r.optJSONArray("items");
+                if (its == null) continue;
+                for (int j = 0; j < its.length(); j++) {
+                    JSONObject it = its.optJSONObject(j);
+                    if (it != null && !it.optString("bvid", "").isEmpty())
+                        seen.add(it.optString("bvid", "").toUpperCase(Locale.ROOT));
+                }
+            }
+        }
+        JSONArray favs = null;
+        if (roundNumber == 1 && bili.hasLoginCookies()) {
+            try {
+                favs = bili.favorites(30);
+                for (int i = 0; i < favs.length(); i++) {
+                    JSONObject f = favs.optJSONObject(i);
+                    if (f != null) seen.add(f.optString("bvid", "").toUpperCase(Locale.ROOT));
+                }
+            } catch (Exception e) {
+                trace.add("methodscript favorite seeds unavailable: " + e.getMessage());
+            }
+        }
+        final JSONArray favorites = favs;
+        final JSONObject safeState = JsonUtil.copy(state);
+        safeState.remove("settings");
+        safeState.remove("account");
+        final JSONObject safeSettings = new JSONObject();
+        for (String k : new String[]{"maxDurationMinutes", "enableWebSearch", "methodScriptId",
+                "methodScriptHash", "methodScriptParams"}) {
+            if (settings.has(k)) safeSettings.put(k, settings.get(k));
+        }
+        final JSONObject planEnvelope = new JSONObject();
+        planEnvelope.put("roundNumber", roundNumber);
+        planEnvelope.put("plan", plan == null ? new JSONObject() : plan);
+        planEnvelope.put("requiredModes", JsonUtil.fromStrings(requiredModes));
+        planEnvelope.put("modeSummary", Prompts.modeSummary(requiredModes));
+
+        final int[] llmCalls = {0};
+        final int[] toolCalls = {0};
+        final int maxLlm = clamp(JsonUtil.optInt(settings, "maxScriptLlmCalls", 24), 1, 40);
+        final int maxTools = clamp(JsonUtil.optInt(settings, "maxToolCalls", 70), 1, 120);
+        final long timeoutMs = Math.max(1000L,
+                Math.min(180000L, JsonUtil.optLong(settings, "methodScriptTimeoutMs", 120000L)));
+        MethodScriptRunner.Host host = new MethodScriptRunner.Host() {
+            @Override public String call(String op, String argsJson) throws Exception {
+                switch (op) {
+                    case "plan": return planEnvelope.toString();
+                    case "state": return safeState.toString();
+                    case "settings": return safeSettings.toString();
+                    case "favorites": return (favorites == null ? new JSONArray() : favorites).toString();
+                    case "trace":
+                        trace.add("script: " + argsJson);
+                        return "null";
+                    case "llm": {
+                        if (++llmCalls[0] > maxLlm)
+                            throw new IOException("MethodScript LLM 调用预算已用尽（" + maxLlm + "）");
+                        JSONObject a = new JSONObject(argsJson);
+                        JSONArray msgs = a.optJSONArray("messages");
+                        if (msgs == null || msgs.length() == 0) throw new IOException("ctx.llm 需要 messages 数组");
+                        double temp = a.optDouble("temperature", 0.6);
+                        if (Double.isNaN(temp)) temp = 0.6;
+                        temp = Math.max(0.0, Math.min(1.5, temp));
+                        boolean useTools = a.optBoolean("tools", false);
+                        JSONObject reply = OpenAiClient.chat(settings, msgs,
+                                useTools ? toolDefinitions() : null, temp);
+                        trace.add("script-llm call=" + llmCalls[0] + " temp=" + temp +
+                                " tools=" + useTools + " content=" +
+                                JsonUtil.truncate(reply.optString("content", "").replace('\n', ' '), 140));
+                        return reply.toString();
+                    }
+                    case "tool": {
+                        if (++toolCalls[0] > maxTools)
+                            throw new IOException("MethodScript 工具调用预算已用尽（" + maxTools + "）");
+                        JSONObject a = new JSONObject(argsJson);
+                        String name = a.optString("name", "");
+                        JSONObject targs = a.optJSONObject("args");
+                        if (targs == null) targs = new JSONObject();
+                        trace.add("script-tool " + name + " args=" + JsonUtil.truncate(targs.toString(), 220));
+                        try {
+                            return executeTool(name, targs, state, settings, candidates, details, seen, favorites).toString();
+                        } catch (Exception e) {
+                            JSONObject err = new JSONObject();
+                            err.put("ok", false);
+                            err.put("error", e.getMessage() == null ? e.toString() : e.getMessage());
+                            return err.toString();
+                        }
+                    }
+                    default:
+                        throw new IOException("未知 MethodScript 宿主动作：" + op);
+                }
+            }
+        };
+        JSONObject submitted = MethodScriptRunner.run(script, timeoutMs, host);
+        ValidationResult vr = validateSubmit(submitted, requiredModes, settings, candidates, details, seen, state, roundNumber);
+        if (vr.error != null) throw new IOException("MethodScript submit 未通过：" + vr.error);
+        vr.round.put("number", roundNumber);
+        vr.round.put("experimentPlan", plan);
+        vr.round.put("methodScriptId", settings.optString("methodScriptId", ""));
+        vr.round.put("methodScriptHash", settings.optString("methodScriptHash", ""));
+        trace.add("methodscript accepted: llm=" + llmCalls[0] + " tools=" + toolCalls[0]);
+        return vr.round;
     }
 
     private ValidationResult validateSubmit(JSONObject args, List<String> requiredModes, JSONObject settings,
