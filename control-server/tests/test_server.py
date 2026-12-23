@@ -361,6 +361,42 @@ def main() -> int:
         assert after_stop["assignment"] is None and after_stop["defaultStrategy"]["version"] == "1"
         print("PASS killSwitch fallback/default freeze; stop allows default update")
 
+        # --- methodscript framework eligibility + assignment lifecycle ---
+        msync = {"appVersion": "1.23.0", "platform": "android", "modelFamily": "deepseek-chat",
+                 "frameworks": ["bililoop.v2-settings", "bililoop.v3-method", "bililoop.methodscript/v1"],
+                 "capabilities": ["strategy-settings.v1", "strategy-method.v1",
+                                  "strategy-script.v1", "consent.v1"],
+                 "experimentOptIn": True}
+        mexp = srv.ok("POST", "/v1/admin/experiments", {
+            "name": "methodscript test", "mode": "between_user", "videosPerArm": 20,
+            "arms": [{"strategyId": "script-smoke", "strategyVersion": "1", "weightBps": 10000}],
+            "allocationBps": 10000,
+            "eligibility": {"platforms": ["android"], "minAppVersion": "1.23.0",
+                            "requiredCapabilities": ["strategy-script.v1"], "allowUsers": [user1]},
+        }, admin=True)["experiment"]
+        # A 1.22.4 client has no methodscript capability/framework -> stays on base.
+        old = {**msync, "appVersion": "1.22.4",
+               "frameworks": ["bililoop.v2-settings", "bililoop.v3-method"],
+               "capabilities": ["strategy-settings.v1", "strategy-method.v1", "consent.v1"]}
+        assert srv.ok("POST", "/v1/client/sync", old, token=tok1)["assignment"] is None
+        may = srv.ok("POST", "/v1/client/sync", msync, token=tok1)
+        mass = may["assignment"]
+        assert mass and mass["experimentId"] == mexp["id"] and mass["armId"] == mexp["arms"][0]["armId"]
+        assert mass["strategy"]["framework"] == "bililoop.methodscript/v1"
+        assert mass["strategy"]["payload"]["methodId"] == "script-smoke"
+        ms_now = int(time.time() * 1000)
+        m_ev = {"eventId": "evt-ms-exposure-1", "appVersion": "1.23.0", "experimentId": mexp["id"],
+                "armId": mass["armId"], "kind": "exposure", "seq": 1, "clientTime": ms_now,
+                "data": {"manifestRevision": may["manifestRevision"]}}
+        mr = srv.ok("POST", "/v1/metrics", m_ev, token=tok1)
+        assert mr["accepted"] == 1
+        msm = srv.ok("GET", f"/v1/admin/experiments/{mexp['id']}/summary", admin=True)
+        marm = next(x for x in msm["arms"] if x["armId"] == mass["armId"])
+        assert marm["assignedUsers"] == 1 and marm["exposedUsers"] == 1
+        srv.ok("POST", f"/v1/admin/experiments/{mexp['id']}/status", {"status": "stopped"}, admin=True)
+        assert srv.ok("POST", "/v1/client/sync", msync, token=tok1)["assignment"] is None
+        print("PASS methodscript eligibility/assignment/exposure lifecycle (old client excluded)")
+
         # --- persistence ---
         before = srv.ok("GET", f"/v1/admin/experiments/{eid}/summary", admin=True)
         srv.stop(); srv = Server(data, port, log); srv.start()
