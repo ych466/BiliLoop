@@ -13,6 +13,8 @@ Optional server for **strategy distribution** and **minimal A/B metrics**. It do
 
 **v0.5.0 additions:** `bililoop.methodscript/v1` payload validation (script ≤64000, requires `strategy-script.v1`, params/timeout limits) and client MethodScript runtime + rollback; v2-settings/v3-method unchanged.
 
+**v0.5.1 additions:** MethodScript offline RSA-3072 signatures verified at publish (`methodscript.signed.v1` + `strategy-script.v1` required) and signed permission manifest; client verifies at apply and before execution. Sign with `tools/sign_methodscript.py` (private key stays offline).
+
 ## Run locally
 
 ```powershell

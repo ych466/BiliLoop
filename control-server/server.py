@@ -13,6 +13,7 @@ or store/restore recommendation state snapshots.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import hmac
 import json
@@ -30,7 +31,21 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-SERVER_VERSION = "0.5.0"
+METHODSCRIPT_FRAMEWORK = "bililoop.methodscript/v1"
+METHODSCRIPT_SIGNED_CAPABILITY = "methodscript.signed.v1"
+METHODSCRIPT_SIGNING_HEADER = "bililoop.methodscript.signing.v1"
+METHODSCRIPT_PERMISSIONS = {
+    "plan.read", "state.read", "settings.read", "favorites.read",
+    "llm.chat", "tools.bili", "tools.web", "tools.memory", "tools.account",
+}
+METHODSCRIPT_MAX_PERMISSIONS = 24
+METHODSCRIPT_PUBKEY_E = int(os.environ.get("BILILOOP_METHODSCRIPT_PUBKEY_E", "65537"))
+METHODSCRIPT_PUBKEY_N = int(os.environ.get(
+    "BILILOOP_METHODSCRIPT_PUBKEY_N",
+    "4058163279361371344880641858304339146987043207291361033687172449639218970109376631770322399830218451847987869313882946562293587475214554368786992331056926899454673385441199345106085750922011019790036867996218862298842991569120885974886048326033387502953698378133615302401243922247688961985716089571006682513207570785257275998451980963125713690163745765602347884464655950586716799969518523448555424169839595615353855117473450248755481279189599442609910270507636324238963213775550120239335883483353163133027965051565049019093523386773469157733568483623258865923413592167007662264898814484891278386931453051306738753728103731837948987302539585377694037712528136866497579691248913856180649799446137387553509124424382121194530780539754742986946656139904316294297278491847409021825430108255695617126748120076764673078499674217916696743796115445340941655844354492282003143219973548912438604643222613391766003453042114558246035480163"
+))
+
+SERVER_VERSION = "0.5.1"
 SERVICE = "bililoop-control-server"
 SCOPE = ["strategy-update", "metrics-ingest", "app-update"]
 MAX_BODY = 4 * 1024 * 1024
@@ -73,7 +88,60 @@ def payload_hash(framework: str, payload: Any) -> str:
     return sha256_text(framework + "\n" + canonical(payload))
 
 
-def validate_strategy_payload(framework: str, payload: dict, required_caps: list[str]) -> None:
+def methodscript_signing_message(strategy_id: str, version: str, method_id: str,
+                                 permissions: list[str], timeout_ms: int, script: str) -> str:
+    """Must stay byte-identical to client MethodScriptSecurity.signingMessage()."""
+    for value in (strategy_id, version, method_id):
+        if "\n" in value or "\r" in value:
+            raise ValueError("methodscript signing metadata must not contain newlines")
+    return (METHODSCRIPT_SIGNING_HEADER + "\n"
+            + "id=" + strategy_id + "\n"
+            + "version=" + version + "\n"
+            + "methodId=" + method_id + "\n"
+            + "permissions=" + ",".join(sorted(permissions)) + "\n"
+            + "timeoutMs=" + str(int(timeout_ms)) + "\n"
+            + "scriptSha256=" + sha256_text(script) + "\n")
+
+
+def validate_methodscript_permissions(raw: Any) -> list[str]:
+    if not isinstance(raw, list) or len(raw) > METHODSCRIPT_MAX_PERMISSIONS:
+        raise HttpError(400, "permissions must be an array of at most 24 known permissions")
+    out: list[str] = []
+    for p in raw:
+        if not isinstance(p, str) or p not in METHODSCRIPT_PERMISSIONS:
+            raise HttpError(400, f"unknown methodscript permission: {p!r}")
+        if p in out:
+            raise HttpError(400, f"duplicate methodscript permission: {p}")
+        out.append(p)
+    return sorted(out)
+
+
+def verify_methodscript_signature(strategy_id: str, version: str, method_id: str,
+                                  permissions: list[str], timeout_ms: int, script: str,
+                                  signature_b64: str) -> bool:
+    """RSASSA-PKCS1-v1_5 + SHA-256 verification using stdlib only."""
+    try:
+        sig = base64.b64decode(signature_b64.encode("ascii"), validate=True)
+        msg = methodscript_signing_message(strategy_id, version, method_id,
+                                          permissions, timeout_ms, script)
+    except Exception:
+        return False
+    n, e = METHODSCRIPT_PUBKEY_N, METHODSCRIPT_PUBKEY_E
+    k = (n.bit_length() + 7) // 8
+    if len(sig) != k:
+        return False
+    s = int.from_bytes(sig, "big")
+    if s >= n:
+        return False
+    em = pow(s, e, n).to_bytes(k, "big")
+    prefix = bytes.fromhex("3031300d060960864801650304020105000420")
+    digest = hashlib.sha256(msg.encode("utf-8")).digest()
+    expected = b"\x00\x01" + b"\xff" * (k - 3 - len(prefix) - len(digest)) + b"\x00" + prefix + digest
+    return hmac.compare_digest(em, expected)
+
+
+def validate_strategy_payload(framework: str, payload: dict, required_caps: list[str],
+                              strategy_id: str = "", version: str = "") -> None:
     """Validate the payload contract for frameworks whose client adapter we know.
 
     Unknown frameworks stay opaque (the control plane cannot validate an adapter it
@@ -83,11 +151,12 @@ def validate_strategy_payload(framework: str, payload: dict, required_caps: list
     script_framework = "bililoop.methodscript/v1"
     if framework not in ("bililoop.v2-settings", "bililoop.v3-method", script_framework):
         return
-    allowed = set(V2_SETTINGS_KEYS)
-    if framework == "bililoop.v3-method":
-        allowed |= METHOD_KEYS
     if framework == script_framework:
-        allowed |= {"methodId", "script", "params", "timeoutMs", "methodTemperature"}
+        allowed = {"methodId", "script", "timeoutMs", "permissions", "signature"}
+    else:
+        allowed = set(V2_SETTINGS_KEYS)
+        if framework == "bililoop.v3-method":
+            allowed |= METHOD_KEYS
     for key in payload:
         if key not in allowed:
             raise HttpError(400, f"{framework} does not allow payload field: {key}")
@@ -103,26 +172,32 @@ def validate_strategy_payload(framework: str, payload: dict, required_caps: list
         if key in payload and (not isinstance(payload[key], str) or len(payload[key]) > 2000):
             raise HttpError(400, f"{key} must be a string of at most 2000 chars")
     if framework == script_framework:
-        if "strategy-script.v1" not in required_caps:
-            raise HttpError(400, "bililoop.methodscript/v1 requires requiredCapabilities to include strategy-script.v1")
+        if "strategy-script.v1" not in required_caps or METHODSCRIPT_SIGNED_CAPABILITY not in required_caps:
+            raise HttpError(400, "bililoop.methodscript/v1 requires requiredCapabilities to include "
+                                 "strategy-script.v1 and methodscript.signed.v1")
         mid = payload.get("methodId")
         if not isinstance(mid, str) or not (1 <= len(mid.strip()) <= 80) or "\n" in mid or "\r" in mid:
             raise HttpError(400, "methodId must be a single-line string of 1..80 chars")
         script = payload.get("script")
         if not isinstance(script, str) or not script.strip() or len(script) > 64000:
             raise HttpError(400, "script must be a non-empty string of at most 64000 chars")
-        if "params" in payload and not isinstance(payload["params"], dict):
-            raise HttpError(400, "params must be an object")
-        if "params" in payload and len(canonical(payload["params"])) > 4096:
-            raise HttpError(400, "params must serialize to at most 4096 chars")
+        timeout_ms = 120000
         if "timeoutMs" in payload:
             tv = payload["timeoutMs"]
             if isinstance(tv, bool) or not isinstance(tv, int) or not (1000 <= tv <= 180000):
                 raise HttpError(400, "timeoutMs must be an integer in 1000..180000")
-        if "methodTemperature" in payload:
-            temp = payload["methodTemperature"]
-            if isinstance(temp, bool) or not isinstance(temp, (int, float)) or not (0 <= temp <= 1.5):
-                raise HttpError(400, "methodTemperature must be a number in 0..1.5")
+            timeout_ms = tv
+        perms = validate_methodscript_permissions(payload.get("permissions"))
+        sig = payload.get("signature")
+        if not isinstance(sig, str) or not sig.strip() or len(sig) > 4096:
+            raise HttpError(400, "signature must be a base64 string of at most 4096 chars")
+        try:
+            ok = verify_methodscript_signature(strategy_id, version, mid.strip(), perms,
+                                               timeout_ms, script, sig.strip())
+        except Exception:
+            ok = False
+        if not ok:
+            raise HttpError(400, "invalid methodscript signature (strategy id/version/script/permissions moved?)")
         return
     if framework != "bililoop.v3-method":
         return
@@ -533,7 +608,7 @@ class Store:
                     if not same:
                         raise HttpError(409, f"strategy {strategy_id}@{version} already exists with different content; publish a new version")
                     return self._strategy(old), False
-                validate_strategy_payload(framework, payload, required_caps)
+                validate_strategy_payload(framework, payload, required_caps, strategy_id, version)
                 con.execute(
                     "INSERT INTO strategies(id,version,framework,label,description,payload_json,payload_hash,min_app_version,required_capabilities_json,status,created_at) "
                     "VALUES(?,?,?,?,?,?,?,?,?,?,?)",

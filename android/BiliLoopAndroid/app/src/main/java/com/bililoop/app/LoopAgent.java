@@ -422,6 +422,11 @@ class LoopAgent {
     private JSONObject generateScriptedRound(JSONObject state, JSONObject settings, int roundNumber,
                                              JSONObject plan, List<String> requiredModes,
                                              List<String> trace, String script) throws Exception {
+        // Re-verify the offline signature immediately before execution. This also
+        // covers local settings tampering (not only the experiment sync path).
+        final List<String> permissionList = MethodScriptSecurity.verifySettings(settings);
+        final Set<String> permSet = new HashSet<>(permissionList);
+        final JSONArray permArray = MethodScriptSecurity.permissionArray(permissionList);
         final Map<String, JSONObject> candidates = new LinkedHashMap<>();
         final Map<String, JSONObject> details = new LinkedHashMap<>();
         final Set<String> seen = new HashSet<>();
@@ -439,7 +444,7 @@ class LoopAgent {
             }
         }
         JSONArray favs = null;
-        if (roundNumber == 1 && bili.hasLoginCookies()) {
+        if (roundNumber == 1 && permSet.contains("favorites.read") && bili.hasLoginCookies()) {
             try {
                 favs = bili.favorites(30);
                 for (int i = 0; i < favs.length(); i++) {
@@ -474,14 +479,24 @@ class LoopAgent {
         MethodScriptRunner.Host host = new MethodScriptRunner.Host() {
             @Override public String call(String op, String argsJson) throws Exception {
                 switch (op) {
-                    case "plan": return planEnvelope.toString();
-                    case "state": return safeState.toString();
-                    case "settings": return safeSettings.toString();
-                    case "favorites": return (favorites == null ? new JSONArray() : favorites).toString();
+                    case "permissions": return permArray.toString();
+                    case "plan":
+                        requireScriptPermission(permSet, "plan.read");
+                        return planEnvelope.toString();
+                    case "state":
+                        requireScriptPermission(permSet, "state.read");
+                        return safeState.toString();
+                    case "settings":
+                        requireScriptPermission(permSet, "settings.read");
+                        return safeSettings.toString();
+                    case "favorites":
+                        requireScriptPermission(permSet, "favorites.read");
+                        return (favorites == null ? new JSONArray() : favorites).toString();
                     case "trace":
                         trace.add("script: " + argsJson);
                         return "null";
                     case "llm": {
+                        requireScriptPermission(permSet, "llm.chat");
                         if (++llmCalls[0] > maxLlm)
                             throw new IOException("MethodScript LLM 调用预算已用尽（" + maxLlm + "）");
                         JSONObject a = new JSONObject(argsJson);
@@ -499,10 +514,12 @@ class LoopAgent {
                         return reply.toString();
                     }
                     case "tool": {
-                        if (++toolCalls[0] > maxTools)
-                            throw new IOException("MethodScript 工具调用预算已用尽（" + maxTools + "）");
                         JSONObject a = new JSONObject(argsJson);
                         String name = a.optString("name", "");
+                        String required = scriptToolPermission(name);
+                        if (required != null) requireScriptPermission(permSet, required);
+                        if (++toolCalls[0] > maxTools)
+                            throw new IOException("MethodScript 工具调用预算已用尽（" + maxTools + "）");
                         JSONObject targs = a.optJSONObject("args");
                         if (targs == null) targs = new JSONObject();
                         trace.add("script-tool " + name + " args=" + JsonUtil.truncate(targs.toString(), 220));
@@ -529,6 +546,32 @@ class LoopAgent {
         vr.round.put("methodScriptHash", settings.optString("methodScriptHash", ""));
         trace.add("methodscript accepted: llm=" + llmCalls[0] + " tools=" + toolCalls[0]);
         return vr.round;
+    }
+
+    private static void requireScriptPermission(Set<String> permissions, String permission) throws IOException {
+        if (!permissions.contains(permission))
+            throw new IOException("MethodScript 未声明权限：" + permission);
+    }
+
+    private static String scriptToolPermission(String toolName) {
+        switch (toolName) {
+            case "bili_search":
+            case "bili_related":
+            case "bili_hot":
+            case "bili_hot_keywords":
+            case "bili_video_detail":
+            case "bili_comments":
+            case "bili_danmaku":
+                return "tools.bili";
+            case "web_search":
+                return "tools.web";
+            case "memory_search":
+                return "tools.memory";
+            case "bili_account_context":
+                return "tools.account";
+            default:
+                return null;
+        }
     }
 
     private ValidationResult validateSubmit(JSONObject args, List<String> requiredModes, JSONObject settings,

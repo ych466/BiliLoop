@@ -1,8 +1,8 @@
 # BiliLoop Android APK · 独立手机版
 
-> 版本 **1.23.0（versionCode 59）** · 包名 `com.bililoop.app` · minSdk 26（Android 8.0+）· targetSdk 34
-> 交付 APK：`BiliLoop-1.23.0.apk`（GitHub Release v1.23.0）
-> SHA256：`5114ca1b7a5d1205cd3d97f91240b41938326be946af5b1042d689b8929a1753`
+> 版本 **1.23.1（versionCode 60）** · 包名 `com.bililoop.app` · minSdk 26（Android 8.0+）· targetSdk 34
+> 交付 APK：`BiliLoop-1.23.1.apk`（GitHub Release v1.23.1）
+> SHA256：`d55ed2a0f1f553ae6bdc4a8cb9faed986d8553858db3a8f596bf3e96a7095925`
 
 ![BiliLoop Android 全屏竖刷（v1.12.0 粉白主刷屏）](screenshots/android-phone-v1120-pink-feed.png)
 
@@ -12,6 +12,15 @@
 
 
 
+
+
+## v1.23.1 更新（MethodScript 离线签名 + 权限校验）
+
+- **离线 RSA-3072 签名**：服务端发布时纯 Python 验签；客户端 `MethodScriptSecurity` 在 apply 与执行前验签；只执行签名覆盖的 `strategy id/version/methodId/permissions/timeoutMs/script SHA`。未签名/篡改 → 不应用/回退 base。
+- **最小权限**：`plan.read / state.read / settings.read / favorites.read / llm.chat / tools.bili / tools.web / tools.memory / tools.account`，宿主逐调用校验；新增 `methodscript.signed.v1` 能力，旧 1.23.0 客户端不参与签名试验。
+- 签名工具：`control-server/tools/sign_methodscript.py`；私钥离线，public repo 不含私钥。
+- 体积：1.23.1 APK 7,817,942 B（+3,700 B 相对 1.23.0）。
+- 实测：服务端 14 组 PASS；JVM 验签 6/6 + 运行时 13/13；真机签名策略生成 round11 成功、篡改 script 保留旧签名被拦截回退 base。详见 docs/TEST-REPORT-1.23.1.md。
 
 ## v1.23.0 更新（MethodScript 方法运行时 + 回滚）
 

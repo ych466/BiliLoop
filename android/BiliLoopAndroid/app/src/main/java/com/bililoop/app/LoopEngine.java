@@ -125,6 +125,10 @@ public class LoopEngine {
         s.put("methodScriptHash", "");
         s.put("methodScriptParams", "{}");
         s.put("methodScriptTimeoutMs", 120000);
+        s.put("methodScriptStrategyId", "");
+        s.put("methodScriptStrategyVersion", "");
+        s.put("methodScriptPermissions", "[]");
+        s.put("methodScriptSignature", "");
         s.put("immersiveMode", false);
         s.put("immersiveChosen", false);
         s.put("setupGuideDone", false);
@@ -401,6 +405,10 @@ public class LoopEngine {
                 s.put("methodScriptTimeoutMs", Math.max(1000, Math.min(180000,
                         in.optInt("methodScriptTimeoutMs", 120000))));
             }
+            if (in.has("methodScriptStrategyId")) s.put("methodScriptStrategyId", in.optString("methodScriptStrategyId", "").trim());
+            if (in.has("methodScriptStrategyVersion")) s.put("methodScriptStrategyVersion", in.optString("methodScriptStrategyVersion", "").trim());
+            if (in.has("methodScriptPermissions")) s.put("methodScriptPermissions", in.optString("methodScriptPermissions", "[]"));
+            if (in.has("methodScriptSignature")) s.put("methodScriptSignature", in.optString("methodScriptSignature", ""));
             s.put("immersiveMode", in.optBoolean("immersiveMode", s.optBoolean("immersiveMode", false)));
             s.put("immersiveChosen", in.optBoolean("immersiveChosen", s.optBoolean("immersiveChosen", false)));
             s.put("setupGuideDone", in.optBoolean("setupGuideDone", s.optBoolean("setupGuideDone", false)));
@@ -442,6 +450,8 @@ public class LoopEngine {
                 + "|methodTemp=" + s.optDouble("methodTemperature", 0.6)
                 + "|methodScriptId=" + s.optString("methodScriptId", "")
                 + "|methodScriptHash=" + s.optString("methodScriptHash", "")
+                + "|methodScriptSig=" + s.optString("methodScriptSignature", "")
+                + "|methodScriptPerms=" + s.optString("methodScriptPermissions", "[]")
                 + "|methodScriptTimeout=" + JsonUtil.optLong(s, "methodScriptTimeoutMs", 120000);
     }
 

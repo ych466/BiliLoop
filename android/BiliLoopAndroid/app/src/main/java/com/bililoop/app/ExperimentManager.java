@@ -44,7 +44,8 @@ final class ExperimentManager {
             "bililoop.v2-settings", "bililoop.v3-method", "bililoop.methodscript/v1"
     };
     private static final String[] CAPABILITIES = {
-            "strategy-settings.v1", "strategy-method.v1", "strategy-script.v1", "consent.v1"
+            "strategy-settings.v1", "strategy-method.v1", "strategy-script.v1",
+            "methodscript.signed.v1", "consent.v1"
     };
     private static final String[] APPLY_KEYS = {
             "explorationMode", "extraPreferenceNote", "avoidTopics",
@@ -54,11 +55,13 @@ final class ExperimentManager {
             "methodId", "methodInstructions", "methodModeSlots", "methodTemperature"
     };
     private static final String[] SCRIPT_PAYLOAD_KEYS = {
-            "methodId", "script", "params", "timeoutMs", "methodTemperature"
+            "methodId", "script", "timeoutMs", "permissions", "signature"
     };
     private static final String[] SCRIPT_KEYS = {
             "methodScript", "methodScriptId", "methodScriptHash",
-            "methodScriptParams", "methodScriptTimeoutMs"
+            "methodScriptParams", "methodScriptTimeoutMs",
+            "methodScriptStrategyId", "methodScriptStrategyVersion",
+            "methodScriptPermissions", "methodScriptSignature"
     };
     private static final int MAX_SCRIPT_CHARS = 64000;
     private static final int MAX_QUEUE = 500;
@@ -532,10 +535,14 @@ final class ExperimentManager {
         try {
             JSONObject payload = strategy.optJSONObject("payload");
             if (payload == null) return false;
-            java.util.List<String> allowed = java.util.Arrays.asList(APPLY_KEYS);
-            java.util.List<String> allowedAll = new java.util.ArrayList<>(allowed);
-            if (methodLayer) allowedAll.addAll(java.util.Arrays.asList(METHOD_KEYS));
-            if (scriptLayer) allowedAll.addAll(java.util.Arrays.asList(SCRIPT_PAYLOAD_KEYS));
+            java.util.List<String> allowedAll = new java.util.ArrayList<>();
+            if (scriptLayer) {
+                // Signed script payload: no legacy settings/params injection.
+                allowedAll.addAll(java.util.Arrays.asList(SCRIPT_PAYLOAD_KEYS));
+            } else {
+                allowedAll.addAll(java.util.Arrays.asList(APPLY_KEYS));
+                if (methodLayer) allowedAll.addAll(java.util.Arrays.asList(METHOD_KEYS));
+            }
             for (java.util.Iterator<String> it = payload.keys(); it.hasNext(); ) {
                 String key = it.next();
                 if (!allowedAll.contains(key)) {
@@ -589,7 +596,13 @@ final class ExperimentManager {
                     }
                 }
             }
+            java.util.List<String> scriptPermissions = null;
             if (scriptLayer) {
+                if (!jsonArrayHas(reqCaps, "strategy-script.v1")
+                        || !jsonArrayHas(reqCaps, "methodscript.signed.v1")) {
+                    setErrorText("MethodScript 必须声明 strategy-script.v1 与 methodscript.signed.v1 能力");
+                    return false;
+                }
                 Object mid = payload.opt("methodId");
                 if (!(mid instanceof String) || ((String) mid).trim().isEmpty()
                         || ((String) mid).trim().length() > 80
@@ -603,10 +616,7 @@ final class ExperimentManager {
                     setErrorText("MethodScript 需要 1–" + MAX_SCRIPT_CHARS + " 字 script");
                     return false;
                 }
-                if (payload.has("params") && !(payload.opt("params") instanceof JSONObject)) {
-                    setErrorText("MethodScript params 必须是对象");
-                    return false;
-                }
+                int timeoutMs = 120000;
                 if (payload.has("timeoutMs")) {
                     Object tv = payload.opt("timeoutMs");
                     if (!(tv instanceof Number) || ((Number) tv).doubleValue() != ((Number) tv).intValue()
@@ -614,14 +624,22 @@ final class ExperimentManager {
                         setErrorText("MethodScript timeoutMs 必须在 1000–180000 之间");
                         return false;
                     }
+                    timeoutMs = ((Number) tv).intValue();
                 }
-                if (payload.has("methodTemperature")) {
-                    Object rawTemp = payload.opt("methodTemperature");
-                    if (!(rawTemp instanceof Number) || Double.isNaN(((Number) rawTemp).doubleValue())
-                            || ((Number) rawTemp).doubleValue() < 0 || ((Number) rawTemp).doubleValue() > 1.5) {
-                        setErrorText("methodTemperature 必须在 0–1.5 之间");
-                        return false;
-                    }
+                Object sig = payload.opt("signature");
+                if (!(sig instanceof String) || ((String) sig).trim().isEmpty()
+                        || ((String) sig).length() > 4096) {
+                    setErrorText("MethodScript 缺少合法 signature");
+                    return false;
+                }
+                try {
+                    scriptPermissions = MethodScriptSecurity.verifyStrategy(
+                            strategy.optString("id", ""), strategy.optString("version", ""),
+                            ((String) mid).trim(), payload.opt("permissions"), timeoutMs,
+                            (String) script, (String) sig);
+                } catch (Exception secErr) {
+                    setErrorText("MethodScript 安全校验失败：" + secErr.getMessage());
+                    return false;
                 }
             }
             JSONObject merged = new JSONObject((baseline == null ? engine.getSettings() : baseline).toString());
@@ -639,15 +657,21 @@ final class ExperimentManager {
                 merged.put("methodScriptHash", "");
                 merged.put("methodScriptParams", "{}");
                 merged.put("methodScriptTimeoutMs", 120000);
+                merged.put("methodScriptStrategyId", "");
+                merged.put("methodScriptStrategyVersion", "");
+                merged.put("methodScriptPermissions", "[]");
+                merged.put("methodScriptSignature", "");
             } else {
                 merged.put("methodScript", payload.optString("script", ""));
                 merged.put("methodScriptId", payload.optString("methodId", "").trim());
                 merged.put("methodScriptHash", strategy.optString("payloadHash", ""));
-                Object params = payload.opt("params");
-                merged.put("methodScriptParams", params instanceof JSONObject ? params.toString() : "{}");
+                merged.put("methodScriptParams", "{}");
                 Object tv = payload.opt("timeoutMs");
                 merged.put("methodScriptTimeoutMs", tv instanceof Number ? ((Number) tv).intValue() : 120000);
-                if (payload.has("methodTemperature")) merged.put("methodTemperature", payload.get("methodTemperature"));
+                merged.put("methodScriptStrategyId", strategy.optString("id", ""));
+                merged.put("methodScriptStrategyVersion", strategy.optString("version", ""));
+                merged.put("methodScriptPermissions", MethodScriptSecurity.permissionArray(scriptPermissions).toString());
+                merged.put("methodScriptSignature", payload.optString("signature", "").trim());
             }
             // A baseline is a snapshot of experiment-managed fields only. The user
             // may have configured their API Key, chosen a UI mode or finished the
@@ -667,6 +691,13 @@ final class ExperimentManager {
         for (String k : APPLY_KEYS) if (k.equals(key)) return true;
         for (String k : METHOD_KEYS) if (k.equals(key)) return true;
         for (String k : SCRIPT_KEYS) if (k.equals(key)) return true;
+        return false;
+    }
+
+    private static boolean jsonArrayHas(JSONArray arr, String value) {
+        if (arr == null) return false;
+        for (int i = 0; i < arr.length(); i++)
+            if (value.equals(arr.optString(i, ""))) return true;
         return false;
     }
 

@@ -9,6 +9,8 @@ enrollment, assignment, local-crossover plan, idempotent metrics.
 from __future__ import annotations
 
 import json
+import base64
+import os
 import shutil
 import socket
 import sqlite3
@@ -19,9 +21,32 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
 ROOT = Path(__file__).resolve().parents[2]
 SERVER = ROOT / "control-server" / "server.py"
 ADMIN = "test-admin-token"
+
+sys.path.insert(0, str(ROOT / "control-server"))
+import server as control_server  # noqa: E402
+
+# Tests sign with an ephemeral key; the server subprocess is given its public n/e.
+TEST_SIGNING_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+_TEST_PUB = TEST_SIGNING_KEY.public_key().public_numbers()
+TEST_PUB_N, TEST_PUB_E = _TEST_PUB.n, _TEST_PUB.e
+
+
+def signed_script_payload(script: str, strategy_id: str = "script-smoke", version: str = "1",
+                          method_id: str = "script-smoke", permissions=None,
+                          timeout_ms: int = 120000) -> dict:
+    perms = control_server.validate_methodscript_permissions(permissions or ["plan.read"])
+    msg = control_server.methodscript_signing_message(
+        strategy_id, version, method_id, perms, timeout_ms, script)
+    sig = base64.b64encode(TEST_SIGNING_KEY.sign(
+        msg.encode("utf-8"), padding.PKCS1v15(), hashes.SHA256())).decode("ascii")
+    return {"methodId": method_id, "script": script, "timeoutMs": timeout_ms,
+            "permissions": perms, "signature": sig}
 
 
 def free_port() -> int:
@@ -35,10 +60,13 @@ class Server:
 
     def start(self):
         self.logfile = open(self.log_path, "ab")
+        env = dict(os.environ)
+        env["BILILOOP_METHODSCRIPT_PUBKEY_N"] = str(TEST_PUB_N)
+        env["BILILOOP_METHODSCRIPT_PUBKEY_E"] = str(TEST_PUB_E)
         self.proc = subprocess.Popen(
             [sys.executable, "-X", "utf8", str(SERVER), "--port", str(self.port),
              "--data-dir", str(self.data_dir), "--admin-token", ADMIN],
-            stdout=self.logfile, stderr=subprocess.STDOUT,
+            stdout=self.logfile, stderr=subprocess.STDOUT, env=env,
         )
         deadline = time.time() + 12
         while time.time() < deadline:
@@ -99,7 +127,7 @@ def main() -> int:
     try:
         srv.start()
         h = srv.ok("GET", "/health")
-        assert h["scope"] == ["strategy-update", "metrics-ingest", "app-update"] and h["version"] == "0.5.0"
+        assert h["scope"] == ["strategy-update", "metrics-ingest", "app-update"] and h["version"] == "0.5.1"
         assert srv.call("POST", "/v1/generate", {})[0] == 404
         assert srv.call("GET", "/v1/state")[0] == 404
         assert srv.call("POST", "/v1/snapshots", {})[0] == 404
@@ -145,24 +173,43 @@ def main() -> int:
         srv.err(404, "GET", "/downloads/..%2Fsecret.apk")
         print("PASS app update registry/check + APK download safety")
 
-        # --- methodscripts: v4 pipeline compatibility layer ---
+        # --- methodscripts: signed, permissioned policy envelope ---
+        good_script = "function run(ctx){ return ctx.plan; }"
+        good_payload = signed_script_payload(good_script)
         script_body = {
             "version": "1", "framework": "bililoop.methodscript/v1",
             "label": "script smoke", "description": "validation smoke",
-            "payload": {"methodId": "script-smoke", "script": "function run(ctx){ return ctx.plan; }", "params": {"x": 1}},
-            "minAppVersion": "1.23.0", "requiredCapabilities": ["strategy-script.v1"],
+            "payload": good_payload,
+            "minAppVersion": "1.23.1",
+            "requiredCapabilities": ["strategy-script.v1", "methodscript.signed.v1"],
         }
-        srv.err(400, "PUT", "/v1/admin/strategies/script-bad", {
+        # unsigned / tampered script / tampered permissions / wrong id / wrong version -> rejected
+        unsigned = {k: v for k, v in good_payload.items() if k != "signature"}
+        srv.err(400, "PUT", "/v1/admin/strategies/script-smoke", {**script_body, "payload": unsigned}, admin=True)
+        tampered = dict(good_payload); tampered["script"] = good_script + "\n// tampered"
+        srv.err(400, "PUT", "/v1/admin/strategies/script-smoke", {**script_body, "payload": tampered}, admin=True)
+        badperm = dict(good_payload); badperm["permissions"] = ["plan.read", "tools.account"]
+        srv.err(400, "PUT", "/v1/admin/strategies/script-smoke", {**script_body, "payload": badperm}, admin=True)
+        srv.err(400, "PUT", "/v1/admin/strategies/script-bad", script_body, admin=True)
+        srv.err(400, "PUT", "/v1/admin/strategies/script-smoke", {**script_body, "version": "2"}, admin=True)
+        unknown_perm = dict(good_payload); unknown_perm["permissions"] = ["plan.read", "root.all"]
+        srv.err(400, "PUT", "/v1/admin/strategies/script-smoke", {**script_body, "payload": unknown_perm}, admin=True)
+        srv.err(400, "PUT", "/v1/admin/strategies/script-smoke", {
+            **script_body, "requiredCapabilities": ["strategy-script.v1"],
+        }, admin=True)
+        srv.err(400, "PUT", "/v1/admin/strategies/script-smoke", {
             **script_body, "requiredCapabilities": ["strategy-settings.v1"],
         }, admin=True)
-        srv.err(400, "PUT", "/v1/admin/strategies/script-bad", {
-            **script_body, "payload": {"methodId": "script-bad", "script": "x" * 64001},
+        srv.err(400, "PUT", "/v1/admin/strategies/script-smoke", {
+            **script_body, "payload": {**good_payload, "script": "x" * 64001},
         }, admin=True)
-        bad_params = dict(script_body); bad_params["payload"] = {**script_body["payload"], "params": []}
-        srv.err(400, "PUT", "/v1/admin/strategies/script-bad", bad_params, admin=True)
+        srv.err(400, "PUT", "/v1/admin/strategies/script-smoke", {
+            **script_body, "payload": {**good_payload, "params": {}},
+        }, admin=True)
         st_script = srv.ok("PUT", "/v1/admin/strategies/script-smoke", script_body, admin=True)["strategy"]
         assert st_script["id"] == "script-smoke" and st_script["payloadHash"]
-        print("PASS methodscript strategy validation (capability + size + schema)")
+        assert st_script["payload"]["permissions"] == ["plan.read"]
+        print("PASS methodscript signed-envelope validation (unsigned/tamper/id/version/caps/perm)")
 
         # Admin auth required
         srv.err(401, "GET", "/v1/admin/strategies")
@@ -362,28 +409,36 @@ def main() -> int:
         print("PASS killSwitch fallback/default freeze; stop allows default update")
 
         # --- methodscript framework eligibility + assignment lifecycle ---
-        msync = {"appVersion": "1.23.0", "platform": "android", "modelFamily": "deepseek-chat",
+        msync = {"appVersion": "1.23.1", "platform": "android", "modelFamily": "deepseek-chat",
                  "frameworks": ["bililoop.v2-settings", "bililoop.v3-method", "bililoop.methodscript/v1"],
                  "capabilities": ["strategy-settings.v1", "strategy-method.v1",
-                                  "strategy-script.v1", "consent.v1"],
+                                  "strategy-script.v1", "methodscript.signed.v1", "consent.v1"],
                  "experimentOptIn": True}
         mexp = srv.ok("POST", "/v1/admin/experiments", {
             "name": "methodscript test", "mode": "between_user", "videosPerArm": 20,
             "arms": [{"strategyId": "script-smoke", "strategyVersion": "1", "weightBps": 10000}],
             "allocationBps": 10000,
-            "eligibility": {"platforms": ["android"], "minAppVersion": "1.23.0",
-                            "requiredCapabilities": ["strategy-script.v1"], "allowUsers": [user1]},
+            "eligibility": {"platforms": ["android"], "minAppVersion": "1.23.1",
+                            "requiredCapabilities": ["strategy-script.v1", "methodscript.signed.v1"],
+                            "allowUsers": [user1]},
         }, admin=True)["experiment"]
         # A 1.22.4 client has no methodscript capability/framework -> stays on base.
         old = {**msync, "appVersion": "1.22.4",
                "frameworks": ["bililoop.v2-settings", "bililoop.v3-method"],
                "capabilities": ["strategy-settings.v1", "strategy-method.v1", "consent.v1"]}
         assert srv.ok("POST", "/v1/client/sync", old, token=tok1)["assignment"] is None
+        # 1.23.0 knows MethodScript but cannot verify signatures -> also excluded.
+        no_signed_cap = {**msync, "appVersion": "1.23.0",
+                         "capabilities": ["strategy-settings.v1", "strategy-method.v1",
+                                          "strategy-script.v1", "consent.v1"]}
+        assert srv.ok("POST", "/v1/client/sync", no_signed_cap, token=tok1)["assignment"] is None
         may = srv.ok("POST", "/v1/client/sync", msync, token=tok1)
         mass = may["assignment"]
         assert mass and mass["experimentId"] == mexp["id"] and mass["armId"] == mexp["arms"][0]["armId"]
         assert mass["strategy"]["framework"] == "bililoop.methodscript/v1"
         assert mass["strategy"]["payload"]["methodId"] == "script-smoke"
+        assert mass["strategy"]["payload"]["permissions"] == ["plan.read"]
+        assert len(mass["strategy"]["payload"]["signature"]) > 100
         ms_now = int(time.time() * 1000)
         m_ev = {"eventId": "evt-ms-exposure-1", "appVersion": "1.23.0", "experimentId": mexp["id"],
                 "armId": mass["armId"], "kind": "exposure", "seq": 1, "clientTime": ms_now,
