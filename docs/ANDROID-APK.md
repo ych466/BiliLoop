@@ -1,8 +1,8 @@
 # BiliLoop Android APK · 独立手机版
 
-> 版本 **1.23.1（versionCode 60）** · 包名 `com.bililoop.app` · minSdk 26（Android 8.0+）· targetSdk 34
-> 交付 APK：`BiliLoop-1.23.1.apk`（GitHub Release v1.23.1）
-> SHA256：`d55ed2a0f1f553ae6bdc4a8cb9faed986d8553858db3a8f596bf3e96a7095925`
+> 版本 **1.24.0（versionCode 61）** · 包名 `com.bililoop.app` · minSdk 26（Android 8.0+）· targetSdk 34
+> 交付 APK：`BiliLoop-1.24.0.apk`（GitHub Release v1.24.0）
+> SHA256：`3609017644e62e38467c13d96b02ca0e2c4a8f7e00fb691e88e198d16971a176`
 
 ![BiliLoop Android 全屏竖刷（v1.12.0 粉白主刷屏）](screenshots/android-phone-v1120-pink-feed.png)
 
@@ -13,6 +13,14 @@
 
 
 
+
+
+## v1.24.0 更新（正式发包：MethodScript 签名安全版）
+
+- 内容与 1.23.1 安全加固一致，作为 **1.24.0 正式发包版**（versionCode 61）。
+- MethodScript 离线 RSA-3072 签名 + 最小权限、双层验签、未签名/篡改回退 base。
+- 本次只发布云端（APK/GitHub/app_releases latest=1.24.0）；手机 1.23.1(60) 自动检测到 v1.24.0(61)（设置→检查更新显示发现新版本/下载新版本按钮）。
+- APK：7,817,942 B；SHA256：`3609017644e62e38467c13d96b02ca0e2c4a8f7e00fb691e88e198d16971a176`；clean/assembleRelease 成功、v2 签名通过。
 
 ## v1.23.1 更新（MethodScript 离线签名 + 权限校验）
 
