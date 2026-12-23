@@ -227,7 +227,7 @@ public class MainActivity extends Activity {
         try {
             engine = new LoopEngine(new java.io.File(getFilesDir(), "BiliLoop"));
             experiment = new ExperimentManager(this, engine);
-            server = new LocalHttpServer(getAssets(), engine, experiment);
+            server = new LocalHttpServer(getAssets(), engine, experiment, new UpdateChecker(this));
             server.start();
             Log.i(TAG, "LOCAL_URL=" + server.accessUrl());
             webView.loadUrl(server.accessUrl());
@@ -733,6 +733,22 @@ public class MainActivity extends Activity {
                     startActivityForResult(intent, REQUEST_CONTEXT_IMPORT);
                 } catch (Exception e) {
                     notifyContextResult(false, "无法打开文件选择器：" + e.getMessage());
+                }
+            });
+        }
+
+        /** Open the official update download link in the system browser. */
+        @JavascriptInterface
+        public void openExternalUrl(String url) {
+            final String target = url == null ? "" : url.trim();
+            if (!(target.startsWith("https://") || target.startsWith("http://"))) return;
+            runOnUiThread(() -> {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(target)));
+                } catch (Exception e) {
+                    Log.w(TAG, "openExternalUrl failed", e);
+                    android.widget.Toast.makeText(MainActivity.this,
+                            "没有可打开下载链接的应用", android.widget.Toast.LENGTH_SHORT).show();
                 }
             });
         }

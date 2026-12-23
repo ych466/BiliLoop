@@ -291,6 +291,26 @@
               </div>
               <p class="panel-note">重置实验会清空轮次、历史、记忆和 TasteLedger，但保留模型、偏好、B 站登录与实验身份。</p>
             </section>
+
+            <section class="settings-group settings-group-update" aria-labelledby="settingsUpdateHeading">
+              <div class="settings-group-head">
+                <span class="settings-group-index">6</span>
+                <div><div class="settings-group-kicker">版本</div><h3 id="settingsUpdateHeading" class="settings-group-title">检查更新</h3></div>
+              </div>
+              <div class="update-setting-card">
+                <div class="update-version-row">
+                  <span class="update-version-label">当前版本</span>
+                  <span id="updateCurrentVersion" class="update-version-value">读取中…</span>
+                </div>
+                <label class="check-row update-remind-row"><input id="setUpdateRemind" type="checkbox" checked><span>启动时自动检查并提示更新</span></label>
+                <div class="panel-actions">
+                  <button id="checkUpdateBtn" class="pill primary" type="button">检查更新</button>
+                  <button id="downloadUpdateBtn" class="pill primary hidden" type="button">下载新版本</button>
+                </div>
+                <div id="updateStatus" class="panel-status" role="status" aria-live="polite"></div>
+                <p class="panel-note">只发送当前版本号与平台来查询更新；不会自动下载或安装。下载会打开系统浏览器。</p>
+              </div>
+            </section>
           </section>
           <section id="sheetAccount" class="sheet-panel hidden">
             <div class="panel-kicker">B 站账号</div>
@@ -321,6 +341,21 @@
           <button id="closeComments" class="comment-close" type="button">关闭</button>
         </div>
         <div id="commentList" class="comment-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="updatePrompt" class="update-prompt hidden" role="dialog" aria-modal="true" aria-labelledby="updatePromptTitle">
+    <div class="update-prompt-card">
+      <button id="updatePromptCloseBtn" class="update-prompt-close" type="button" aria-label="关闭更新提示">×</button>
+      <div class="update-prompt-kicker">发现新版本</div>
+      <h2 id="updatePromptTitle" class="update-prompt-title">新版本</h2>
+      <div id="updatePromptMeta" class="update-prompt-meta"></div>
+      <div id="updatePromptNotes" class="update-prompt-notes"></div>
+      <label class="update-no-remind"><input id="updateNoRemind" type="checkbox"><span>不再提醒<small>（可在 设置 → 检查更新 里重新开启）</small></span></label>
+      <div class="update-prompt-actions">
+        <button id="updatePromptNowBtn" class="pill primary" type="button">下载更新</button>
+        <button id="updatePromptLaterBtn" class="pill" type="button">稍后再说</button>
       </div>
     </div>
   </div>

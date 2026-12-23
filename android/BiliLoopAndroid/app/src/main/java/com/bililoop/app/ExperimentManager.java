@@ -301,7 +301,7 @@ final class ExperimentManager {
             if (prefs.getBoolean("pendingRestore", false)) {
                 try {
                     String baseline = prefs.getString("baselineSettings", "");
-                    if (!baseline.isEmpty()) engine.saveSettings(new JSONObject(baseline));
+                    if (!baseline.isEmpty()) engine.saveSettings(baselineWithLocal(new JSONObject(baseline)));
                     prefs.edit().remove("activeAssignment").remove("activeDefault")
                             .remove("baselineSettings")
                             .putBoolean("pendingRestore", false).apply();
@@ -349,7 +349,7 @@ final class ExperimentManager {
             } else if (prefs.getBoolean("pendingRestore", false)) {
                 String baseline = prefs.getString("baselineSettings", "");
                 if (!baseline.isEmpty() && (!activeAssignment.isEmpty() || !activeDefault.isEmpty())) {
-                    engine.saveSettings(new JSONObject(baseline));
+                    engine.saveSettings(baselineWithLocal(new JSONObject(baseline)));
                 }
                 prefs.edit().remove("activeAssignment").remove("activeDefault")
                         .remove("baselineSettings")
@@ -464,13 +464,40 @@ final class ExperimentManager {
             if (methodLayer) {
                 for (String k : METHOD_KEYS) if (payload.has(k)) merged.put(k, payload.get(k));
             }
-            engine.saveSettings(merged);
+            // A baseline is a snapshot of experiment-managed fields only. The user
+            // may have configured their API Key, chosen a UI mode or finished the
+            // onboarding after that snapshot; never let a stale baseline erase
+            // those local-only settings.
+            engine.saveSettings(baselineWithLocal(merged));
             prefs.edit().remove("lastError").apply();
             return true;
         } catch (Exception e) {
             setLastError(e);
             return false;
         }
+    }
+
+    /** Experiment-managed fields are the only keys a baseline may restore. */
+    private static boolean isManagedSetting(String key) {
+        for (String k : APPLY_KEYS) if (k.equals(key)) return true;
+        for (String k : METHOD_KEYS) if (k.equals(key)) return true;
+        return false;
+    }
+
+    /**
+     * Merge a baseline (or a baseline+arm payload) with the current settings,
+     * keeping every local-only key from current. Used both when applying an arm
+     * and when restoring a baseline after leaving the experiment.
+     */
+    private JSONObject baselineWithLocal(JSONObject baseline) throws Exception {
+        JSONObject current = engine.getSettings();
+        JSONObject merged = new JSONObject((baseline == null ? current : baseline).toString());
+        java.util.Iterator<String> it = current.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            if (!isManagedSetting(k)) merged.put(k, current.get(k));
+        }
+        return merged;
     }
 
     private static int versionCompare(String a, String b) {

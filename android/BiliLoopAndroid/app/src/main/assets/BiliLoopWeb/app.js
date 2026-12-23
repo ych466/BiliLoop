@@ -88,6 +88,11 @@
   let commentsOpen = false;
   let commentFetchSeq = 0;
   let settingsBusy = false;
+  let updateBusy = false;
+  let updateUrl = '';
+  let updateRemindersEnabled = true;
+  let updateAutoChecked = false;
+  let updatePromptLatest = null;
   let contextTransferBusy = false;
   let contextExportName = '';
   let contextTransferKind = '';
@@ -2209,8 +2214,177 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
       document.getElementById('setAvoid').value = s.avoidTopics || '';
       settingsStatus((s.apiKey && s.apiBaseUrl && s.model) ? '当前模型：' + s.model : '未配置 API', '');
       refreshExperimentSettingUI();
+      loadAppVersion({silent: true});
     } catch (e) {
       settingsStatus('读取失败：' + e.message, 'err');
+    }
+  }
+
+  function formatAppVersion(versionName, versionCode) {
+    const name = versionName ? 'v' + versionName : '未知版本';
+    return (versionCode === undefined || versionCode === null) ? name : name + ' (' + versionCode + ')';
+  }
+
+  async function loadAppVersion(opts) {
+    const el = document.getElementById('updateCurrentVersion');
+    try {
+      const info = await api('/api/app/info');
+      if (el) el.textContent = formatAppVersion(info.versionName, info.versionCode);
+      if (info.remindersEnabled !== undefined) {
+        updateRemindersEnabled = info.remindersEnabled !== false;
+        const remind = document.getElementById('setUpdateRemind');
+        if (remind) remind.checked = updateRemindersEnabled;
+      }
+      return info;
+    } catch (e) {
+      if (el) el.textContent = '读取失败';
+      if (!opts || !opts.silent) throw e;
+    }
+  }
+
+  function setUpdateStatus(text, cls) {
+    const node = document.getElementById('updateStatus');
+    if (!node) return;
+    node.textContent = text || '';
+    node.className = 'panel-status' + (cls ? ' ' + cls : '');
+  }
+
+  async function checkAppUpdate() {
+    if (updateBusy) return;
+    const btn = document.getElementById('checkUpdateBtn');
+    const dl = document.getElementById('downloadUpdateBtn');
+    if (!btn || !dl) return;
+    updateBusy = true; btn.disabled = true;
+    updateUrl = '';
+    dl.classList.add('hidden');
+    setUpdateStatus('正在检查更新…', '');
+    try {
+      const r = await api('/api/update/check');
+      const cur = r.current || {};
+      const curName = cur.versionName || r.installedVersionName || '';
+      const curCode = (cur.versionCode !== undefined) ? cur.versionCode : r.installedVersionCode;
+      const curEl = document.getElementById('updateCurrentVersion');
+      if (curEl) curEl.textContent = formatAppVersion(curName, curCode);
+      if (r.updateAvailable && r.latest) {
+        const latest = r.latest;
+        let msg = '发现新版本 ' + formatAppVersion(latest.versionName, latest.versionCode);
+        if (latest.releaseNotes) msg += '\n' + latest.releaseNotes;
+        setUpdateStatus(msg, 'ok');
+        if (latest.apkUrl) {
+          updateUrl = latest.apkUrl;
+          dl.classList.remove('hidden');
+        }
+      } else if (r.latest) {
+        setUpdateStatus('已是最新版本。', 'ok');
+      } else {
+        setUpdateStatus('已是最新版本（服务端尚未登记发布版本）。', 'ok');
+      }
+    } catch (e) {
+      setUpdateStatus(e.message || '检查更新失败，请稍后重试', 'err');
+    } finally {
+      updateBusy = false; btn.disabled = false;
+    }
+  }
+
+  function openUpdateDownload() {
+    if (!updateUrl) return;
+    if (openDownloadUrl(updateUrl)) {
+      setUpdateStatus('已打开下载链接，请在浏览器中下载 APK 后安装。', 'ok');
+    } else {
+      setUpdateStatus('无法打开下载链接：' + updateUrl, 'err');
+    }
+  }
+
+  function openDownloadUrl(url) {
+    if (!url) return false;
+    try {
+      if (isNative && window.BiliApp && typeof window.BiliApp.openExternalUrl === 'function') {
+        window.BiliApp.openExternalUrl(url);
+      } else {
+        window.open(url, '_blank');
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function saveUpdateReminders(enabled) {
+    try {
+      const r = await api('/api/update/prefs', { method: 'POST', body: JSON.stringify({ remindersEnabled: !!enabled }) });
+      updateRemindersEnabled = r.remindersEnabled !== false;
+      const cb = document.getElementById('setUpdateRemind');
+      if (cb) cb.checked = updateRemindersEnabled;
+      return true;
+    } catch (e) {
+      setUpdateStatus('保存提醒设置失败：' + (e.message || '请重试'), 'err');
+      return false;
+    }
+  }
+
+  function showUpdatePrompt(r) {
+    if (!r || !r.latest || !r.updateAvailable) return;
+    const latest = r.latest;
+    updatePromptLatest = latest;
+    const cur = r.current || {};
+    document.getElementById('updatePromptTitle').textContent = 'v' + (latest.versionName || '') + ' 已发布';
+    document.getElementById('updatePromptMeta').textContent =
+      '当前 ' + formatAppVersion(cur.versionName || r.installedVersionName, cur.versionCode !== undefined ? cur.versionCode : r.installedVersionCode) +
+      '  →  最新 ' + formatAppVersion(latest.versionName, latest.versionCode);
+    document.getElementById('updatePromptNotes').textContent = latest.releaseNotes || '发现新版本，建议更新后继续使用。';
+    document.getElementById('updateNoRemind').checked = false;
+    document.getElementById('updatePromptNowBtn').disabled = !latest.apkUrl;
+    document.getElementById('updatePrompt').classList.remove('hidden');
+  }
+
+  function hideUpdatePrompt() {
+    document.getElementById('updatePrompt').classList.add('hidden');
+    updatePromptLatest = null;
+  }
+
+  async function dismissUpdatePrompt(withDownload) {
+    const noRemind = document.getElementById('updateNoRemind').checked;
+    let saved = true;
+    if (noRemind) saved = await saveUpdateReminders(false);
+    const url = updatePromptLatest && updatePromptLatest.apkUrl ? updatePromptLatest.apkUrl : '';
+    hideUpdatePrompt();
+    if (!saved) return;
+    if (withDownload) {
+      if (!openDownloadUrl(url)) {
+        showToast('没有可用的下载链接');
+      } else {
+        showToast(noRemind ? '已关闭启动更新提醒，正在打开下载…' : '已打开下载链接');
+      }
+    } else if (noRemind) {
+      showToast('已关闭启动更新提醒，可在 设置 → 检查更新 里重新开启');
+    }
+  }
+
+  function bootOverlayVisible() {
+    return ['consentOverlay', 'modeChooser', 'setupWizard'].some((id) => {
+      const el = document.getElementById(id);
+      return !!(el && !el.classList.contains('hidden'));
+    });
+  }
+
+  async function autoCheckUpdateOnLaunch() {
+    if (updateAutoChecked) return;
+    if (bootOverlayVisible()) {
+      setTimeout(autoCheckUpdateOnLaunch, 1500);
+      return;
+    }
+    updateAutoChecked = true;
+    try {
+      const info = await api('/api/app/info');
+      updateRemindersEnabled = info.remindersEnabled !== false;
+      const cb = document.getElementById('setUpdateRemind');
+      if (cb) cb.checked = updateRemindersEnabled;
+      if (!updateRemindersEnabled) return;
+      if (info.autoCheckAllowed === false) return;
+      const r = await api('/api/update/check');
+      if (r.updateAvailable && r.latest) showUpdatePrompt(r);
+    } catch (_) {
+      // Startup check is best-effort: never block or nag on a network error.
     }
   }
 
@@ -2334,6 +2508,22 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
     if (ev.target === commentSheet) closeComments();
   });
   gateSettingsBtn.addEventListener('click', () => openSheet('settings'));
+  document.getElementById('checkUpdateBtn').addEventListener('click', checkAppUpdate);
+  document.getElementById('downloadUpdateBtn').addEventListener('click', openUpdateDownload);
+  document.getElementById('setUpdateRemind').addEventListener('change', async (ev) => {
+    const box = ev.target;
+    const desired = !!box.checked;
+    box.disabled = true;
+    const ok = await saveUpdateReminders(desired);
+    if (!ok) box.checked = !desired;
+    else setUpdateStatus(desired
+      ? '已开启启动时自动检查和更新提示。'
+      : '已关闭启动更新提醒；仍可随时手动检查更新。', 'ok');
+    box.disabled = false;
+  });
+  document.getElementById('updatePromptNowBtn').addEventListener('click', () => dismissUpdatePrompt(true));
+  document.getElementById('updatePromptLaterBtn').addEventListener('click', () => dismissUpdatePrompt(false));
+  document.getElementById('updatePromptCloseBtn').addEventListener('click', () => dismissUpdatePrompt(false));
   document.getElementById('saveSettingsBtn').addEventListener('click', async () => {
     if (await saveSettingsForm(true)) { refresh(); }
   });
@@ -2741,5 +2931,6 @@ const modeNames = { exploit: '延续', adjacent: '边界', explore: '探索', wi
     initExperimentConsentUI();
     initModeChooserUI();
     loadViewModeSetting();
+    setTimeout(autoCheckUpdateOnLaunch, 1000);
   }
 })();

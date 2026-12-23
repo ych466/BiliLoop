@@ -2587,6 +2587,49 @@ html.immersive .voteBtn { width: 62px; height: 62px; }
 .settings-group-context .context-transfer-card { margin: 10px 0 0; padding: 0; border: 0; background: transparent; }
 .settings-group-experiment .experiment-setting-card { margin-top: 10px; padding-top: 0; border-top: 0; }
 .settings-group-advanced .panel-actions { margin-top: 11px; }
+.update-setting-card {
+  margin-top: 10px; padding: 12px 12px 10px;
+  border: 1px solid #f3c9dc; border-radius: 14px;
+  background: linear-gradient(150deg, #fffdfd 0%, #fff4f9 100%);
+}
+.update-version-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.update-version-label { font-size: 12px; font-weight: 700; color: #806d79; }
+.update-version-value { font-size: 16px; font-weight: 900; color: #3e2f40; font-variant-numeric: tabular-nums; }
+.update-remind-row { margin: 10px 0 2px; font-size: 12.5px; color: #6f5766; }
+.update-remind-row input { accent-color: #f1769f; }
+.update-setting-card .panel-actions { margin-top: 10px; }
+.update-setting-card .panel-status { min-height: 0; margin-top: 9px; line-height: 1.6; white-space: pre-line; word-break: break-word; }
+
+.update-prompt {
+  position: fixed; inset: 0; z-index: 250;
+  display: flex; align-items: center; justify-content: center;
+  padding: 22px 16px calc(env(safe-area-inset-bottom) + 22px);
+  background: rgba(16,10,21,.82); backdrop-filter: blur(10px);
+}
+.update-prompt-card {
+  position: relative; width: 100%; max-width: 390px;
+  padding: 22px 20px 18px; border-radius: 24px;
+  color: #2d2036; background: linear-gradient(160deg, #fffafc 0%, #faf1ff 100%);
+  box-shadow: 0 24px 70px rgba(0,0,0,.4), inset 0 1px 0 rgba(255,255,255,.8);
+}
+.update-prompt-kicker { font-size: 11px; font-weight: 850; letter-spacing: 1.2px; color: #c35e84; }
+.update-prompt-title { margin: 5px 34px 4px 0; font-size: 26px; line-height: 1.25; letter-spacing: -.3px; }
+.update-prompt-meta { font-size: 12px; line-height: 1.6; color: #8a7586; }
+.update-prompt-notes {
+  margin-top: 12px; padding: 12px; max-height: 160px; overflow: auto;
+  border: 1px solid #f0d8e2; border-radius: 14px; background: #fff;
+  color: #4b3442; font-size: 13px; line-height: 1.65; white-space: pre-line; word-break: break-word;
+}
+.update-no-remind { display: flex; align-items: flex-start; gap: 9px; margin-top: 14px; color: #5f4d5c; font-size: 13px; line-height: 1.5; }
+.update-no-remind input { margin-top: 3px; width: 17px; height: 17px; accent-color: #f1769f; }
+.update-no-remind small { display: block; color: #9b8795; font-size: 11px; }
+.update-prompt-actions { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 14px; }
+.update-prompt-actions .pill { flex: 1 1 120px; margin: 0; text-align: center; justify-content: center; }
+.update-prompt-close {
+  position: absolute; right: 14px; top: 12px; width: 34px; height: 34px;
+  border: 0; border-radius: 50%; background: rgba(244,213,228,.5);
+  color: #806275; font-size: 24px; line-height: 1; cursor: pointer;
+}
 
 .setup-wizard {
   z-index: 270; align-items: center; justify-content: center; overflow-y: auto;

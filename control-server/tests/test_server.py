@@ -99,11 +99,51 @@ def main() -> int:
     try:
         srv.start()
         h = srv.ok("GET", "/health")
-        assert h["scope"] == ["strategy-update", "metrics-ingest"] and h["version"] == "0.3.0"
+        assert h["scope"] == ["strategy-update", "metrics-ingest", "app-update"] and h["version"] == "0.4.0"
         assert srv.call("POST", "/v1/generate", {})[0] == 404
         assert srv.call("GET", "/v1/state")[0] == 404
         assert srv.call("POST", "/v1/snapshots", {})[0] == 404
         print("PASS health/scope and no recommendation/state endpoints")
+
+        # --- app update check / release registry ---
+        au0 = srv.ok("GET", "/v1/app/update?platform=android&versionCode=55&versionName=1.22.1")
+        assert au0["updateAvailable"] is False and au0["latest"] is None
+        assert au0["current"] == {"versionCode": 55, "versionName": "1.22.1"}
+        srv.err(400, "GET", "/v1/app/update?versionCode=abc")
+        srv.err(401, "GET", "/v1/admin/app-releases")
+        srv.err(401, "PUT", "/v1/admin/app-releases", {"versionCode": 56})
+        srv.err(400, "PUT", "/v1/admin/app-releases", {
+            "versionCode": 56, "versionName": "1.22.2", "apkUrl": "javascript:alert(1)",
+        }, admin=True)
+        srv.err(400, "PUT", "/v1/admin/app-releases", {
+            "versionCode": 56, "versionName": "", "apkUrl": "https://example.com/a.apk",
+        }, admin=True)
+        r55 = srv.ok("PUT", "/v1/admin/app-releases", {
+            "platform": "android", "versionCode": 55, "versionName": "1.22.1",
+            "apkUrl": "https://example.com/BiliLoop-1.22.1.apk",
+            "releaseNotes": "update baseline", "sha256": "a" * 64,
+        }, admin=True)
+        assert r55["created"] is True and r55["release"]["versionCode"] == 55
+        assert srv.ok("GET", "/v1/app/update?platform=android&versionCode=55")["updateAvailable"] is False
+        assert srv.ok("GET", "/v1/app/update?platform=android&versionCode=54")["updateAvailable"] is True
+        srv.ok("PUT", "/v1/admin/app-releases", {
+            "platform": "android", "versionCode": 56, "versionName": "1.22.2",
+            "apkUrl": "/downloads/BiliLoop-1.22.2.apk", "releaseNotes": "add update checker",
+        }, admin=True)
+        a55 = srv.ok("GET", "/v1/app/update?platform=android&versionCode=55&versionName=1.22.1")
+        assert a55["updateAvailable"] is True and a55["latest"]["versionCode"] == 56
+        a56 = srv.ok("GET", "/v1/app/update?platform=android&versionCode=56&versionName=1.22.2")
+        assert a56["updateAvailable"] is False
+        ar = srv.ok("GET", "/v1/admin/app-releases", admin=True)
+        assert [r["versionCode"] for r in ar["releases"]] == [56, 55]
+        assert ar["latestByPlatform"]["android"]["versionName"] == "1.22.2"
+        apkdir = data / "apk"; apkdir.mkdir(parents=True, exist_ok=True)
+        (apkdir / "BiliLoop-1.22.2.apk").write_bytes(b"fake-apk-bytes-for-test")
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/downloads/BiliLoop-1.22.2.apk", timeout=15) as rr:
+            assert rr.status == 200 and rr.read() == b"fake-apk-bytes-for-test"
+            assert rr.headers.get("Content-Type") == "application/vnd.android.package-archive"
+        srv.err(404, "GET", "/downloads/..%2Fsecret.apk")
+        print("PASS app update registry/check + APK download safety")
 
         # Admin auth required
         srv.err(401, "GET", "/v1/admin/strategies")
@@ -308,6 +348,7 @@ def main() -> int:
         after = srv.ok("GET", f"/v1/admin/experiments/{eid}/summary", admin=True)
         assert before == after
         assert srv.ok("GET", "/v1/admin/strategies/strat-one", admin=True)["strategy"]["version"] == "3"
+        assert srv.ok("GET", "/v1/app/update?versionCode=55")["updateAvailable"] is True
         print("PASS SQLite persistence across restart")
 
         # --- delete anonymous user ---

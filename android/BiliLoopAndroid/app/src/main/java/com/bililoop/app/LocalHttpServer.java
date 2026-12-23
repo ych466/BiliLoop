@@ -33,16 +33,19 @@ final class LocalHttpServer {
     private final AssetManager assets;
     private final LoopEngine engine;
     private final ExperimentManager experiment;
+    private final UpdateChecker updateChecker;
     private final String token;
     private final ExecutorService clients = Executors.newCachedThreadPool();
     private ServerSocket server;
     private Thread acceptThread;
     private volatile boolean running;
 
-    LocalHttpServer(AssetManager assets, LoopEngine engine, ExperimentManager experiment) {
+    LocalHttpServer(AssetManager assets, LoopEngine engine, ExperimentManager experiment,
+                    UpdateChecker updateChecker) {
         this.assets = assets;
         this.engine = engine;
         this.experiment = experiment;
+        this.updateChecker = updateChecker;
         byte[] raw = new byte[8];
         new SecureRandom().nextBytes(raw);
         StringBuilder sb = new StringBuilder();
@@ -289,6 +292,27 @@ final class LocalHttpServer {
                 if (experiment == null) throw new IllegalStateException("实验模块未启用");
                 experiment.onAppStart();
                 return experiment.status().toString();
+            }
+            case "/api/app/info": {
+                if (!"GET".equals(method)) throw new IllegalArgumentException("只支持 GET");
+                if (updateChecker == null) throw new IllegalStateException("更新模块未启用");
+                return updateChecker.info().toString();
+            }
+            case "/api/update/check": {
+                if (!"GET".equals(method)) throw new IllegalArgumentException("只支持 GET");
+                if (updateChecker == null) throw new IllegalStateException("更新模块未启用");
+                return updateChecker.check().toString();
+            }
+            case "/api/update/prefs": {
+                if (updateChecker == null) throw new IllegalStateException("更新模块未启用");
+                if ("GET".equals(method)) return updateChecker.prefsJson().toString();
+                if ("POST".equals(method)) {
+                    if (!input.has("remindersEnabled") || !(input.opt("remindersEnabled") instanceof Boolean)) {
+                        throw new IllegalArgumentException("remindersEnabled 必须是布尔值");
+                    }
+                    return updateChecker.setRemindersEnabled(input.optBoolean("remindersEnabled", true)).toString();
+                }
+                throw new IllegalArgumentException("不支持的请求方法");
             }
             default:
                 throw new IllegalArgumentException("未知接口：" + path);

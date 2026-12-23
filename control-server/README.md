@@ -9,6 +9,8 @@ Optional server for **strategy distribution** and **minimal A/B metrics**. It do
 
 **v0.3.0 additions:** schema validation for the known `bililoop.v2-settings` / `bililoop.v3-method` strategy payloads (unknown frameworks remain opaque), and a user-level experiment `analysis` endpoint (cluster bootstrap CI, permutation test, SRM). Operator CLI and paper-to-experiment protocol template: [`ab_admin.py`](ab_admin.py) and [`protocols/README.md`](protocols/README.md).
 
+**v0.4.0 additions:** app release registry and update check — public `GET /v1/app/update`, admin `/v1/admin/app-releases`, and APK streaming from `data/apk/`. The process scope now includes `app-update`.
+
 ## Run locally
 
 ```powershell
@@ -43,6 +45,8 @@ The server deliberately does **not** receive: Bilibili account/UID, cookies, API
 | `POST` | `/v1/client/sync` | Bearer | manifest revision, safety kill switch, assignment/default strategy |
 | `POST` | `/v1/client/local-crossover` | Bearer | server issues a local run plan (client-side implementation pending) |
 | `POST` | `/v1/metrics` | Bearer | idempotent `exposure` / `round` events |
+| `GET` | `/v1/app/update` | — | public app update check (`platform`, `versionCode`, optional `versionName`) |
+| `GET` | `/downloads/{filename}.apk` | — | stream an APK from `<data-dir>/apk/` |
 
 Assignments are stable for one anonymous user/experiment. A client only applies a new strategy at a safe boundary (before any round or after a completed round), validates framework/version/capabilities, and records whether it was actually applied.
 
@@ -62,6 +66,29 @@ Assignments are stable for one anonymous user/experiment. A client only applies 
 | `PUT` | `/v1/admin/default` | set a default strategy (blocked while a between-user experiment is running) |
 | `POST` | `/v1/admin/safety` | global `killSwitch` |
 | `DELETE` | `/v1/admin/users/{userId}` | delete one anonymous user and scoped data |
+| `GET` | `/v1/admin/app-releases` | list releases + latest per platform |
+| `PUT` | `/v1/admin/app-releases` | upsert release: `platform`, `versionCode`, `versionName`, `apkUrl`, `releaseNotes` (optional `sha256`) |
+| `DELETE` | `/v1/admin/app-releases/{platform}/{versionCode}` | delete one release record |
+
+## App releases / in-app update check
+
+Public check (no auth): `GET /v1/app/update?platform=android&versionCode=57&versionName=1.22.3`.
+The response contains `current`, `latest`, `updateAvailable`, `latest.apkUrl`, `latest.releaseNotes`, `latest.sha256`, `checkedAt`.
+The highest `versionCode` for the platform is the latest release.
+
+Publish an APK (upload it to `<data-dir>/apk/BiliLoop-<version>.apk` first):
+
+```powershell
+python control-server/ab_admin.py publish-app-release `
+  --version-code 57 --version-name 1.22.3 `
+  --apk-url https://your-host/downloads/BiliLoop-1.22.3.apk `
+  --release-notes "启动检查更新；可关闭提醒" --sha256 <hex>
+python control-server/ab_admin.py app-update --version-code 56
+```
+
+Android client behavior: `UpdateChecker` (Java) is called through local `/api/update/check`; manual/auto check only sends platform + installed version fields.
+If the server is unavailable, auto-check fails silently and backs off for 12 hours; the app continues normally and manual check still works.
+A/B experiment assignments and default strategies stay local; when the control server is offline they freeze at the last saved state and pending metrics stay queued (with retry backoff), never blocking use.
 
 ## Notes on experiments
 

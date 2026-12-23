@@ -30,12 +30,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-SERVER_VERSION = "0.3.0"
+SERVER_VERSION = "0.4.0"
 SERVICE = "bililoop-control-server"
-SCOPE = ["strategy-update", "metrics-ingest"]
+SCOPE = ["strategy-update", "metrics-ingest", "app-update"]
 MAX_BODY = 4 * 1024 * 1024
 MAX_BATCH = 1000
 STRATEGY_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
+APP_PLATFORM_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+APK_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}\.apk$")
 MODES = {"between_user", "local_crossover"}
 EXP_STATUSES = {"running", "paused", "stopped"}
 SAFE_SETTINGS = None  # anti-footgun: strategy payloads are opaque to this server
@@ -302,6 +304,16 @@ class Store:
                         kill_switch INTEGER NOT NULL DEFAULT 0,
                         updated_at TEXT NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS app_releases (
+                        platform TEXT NOT NULL,
+                        version_code INTEGER NOT NULL,
+                        version_name TEXT NOT NULL,
+                        apk_url TEXT NOT NULL,
+                        release_notes TEXT NOT NULL DEFAULT '',
+                        apk_sha256 TEXT NOT NULL DEFAULT '',
+                        published_at TEXT NOT NULL,
+                        PRIMARY KEY (platform, version_code)
+                    );
                     """
                 )
                 con.execute(
@@ -323,6 +335,125 @@ class Store:
 
     def _bump(self, con: sqlite3.Connection) -> None:
         con.execute("UPDATE manifest_state SET revision=revision+1, updated_at=? WHERE id=1", (utc_now(),))
+
+    # ---------------- app releases / update checks ----------------
+
+    @staticmethod
+    def _app_release(row: sqlite3.Row) -> dict:
+        return {
+            "platform": row["platform"],
+            "versionCode": row["version_code"],
+            "versionName": row["version_name"],
+            "apkUrl": row["apk_url"],
+            "releaseNotes": row["release_notes"],
+            "sha256": row["apk_sha256"],
+            "publishedAt": row["published_at"],
+        }
+
+    def list_app_releases(self) -> list[dict]:
+        with self._lock:
+            con = self._connect()
+            try:
+                rows = con.execute(
+                    "SELECT * FROM app_releases ORDER BY platform, version_code DESC"
+                ).fetchall()
+                return [self._app_release(r) for r in rows]
+            finally:
+                con.close()
+
+    def latest_app_release(self, platform: str) -> dict | None:
+        with self._lock:
+            con = self._connect()
+            try:
+                row = con.execute(
+                    "SELECT * FROM app_releases WHERE platform=? ORDER BY version_code DESC LIMIT 1",
+                    (platform,),
+                ).fetchone()
+                return None if row is None else self._app_release(row)
+            finally:
+                con.close()
+
+    def check_app_update(self, platform: str, current_code: int | None,
+                         current_name: str | None) -> dict:
+        latest = self.latest_app_release(platform)
+        available = bool(
+            latest is not None and current_code is not None
+            and int(latest["versionCode"]) > int(current_code)
+        )
+        return {
+            "ok": True,
+            "platform": platform,
+            "checkedAt": utc_now(),
+            "current": None if current_code is None else {
+                "versionCode": int(current_code), "versionName": current_name or "",
+            },
+            "latest": latest,
+            "updateAvailable": available,
+        }
+
+    def put_app_release(self, body: dict) -> tuple[dict, bool]:
+        platform = str(body.get("platform", "android")).strip().lower()
+        if not APP_PLATFORM_RE.fullmatch(platform):
+            raise HttpError(400, "platform must match [a-z0-9_-]{1,32}")
+        code = _int(body.get("versionCode"), "versionCode")
+        if not (1 <= code <= 2147483647):
+            raise HttpError(400, "versionCode must be 1..2147483647")
+        name = str(body.get("versionName", "")).strip()
+        if not name or len(name) > 60:
+            raise HttpError(400, "versionName is required (1..60 chars)")
+        url = str(body.get("apkUrl", "")).strip()
+        if not url or len(url) > 2048 or not (url.startswith("https://") or url.startswith("http://") or url.startswith("/")):
+            raise HttpError(400, "apkUrl must be http(s)://... or a /path")
+        if url.startswith("//"):
+            raise HttpError(400, "apkUrl must not be protocol-relative")
+        notes = body.get("releaseNotes", "")
+        if notes is None:
+            notes = ""
+        if not isinstance(notes, str) or len(notes) > 4000:
+            raise HttpError(400, "releaseNotes must be a string of at most 4000 chars")
+        digest = str(body.get("sha256", "")).strip().lower()
+        if digest and not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise HttpError(400, "sha256 must be 64 hex chars or empty")
+        now = utc_now()
+        with self._lock:
+            con = self._connect()
+            try:
+                old = con.execute(
+                    "SELECT 1 FROM app_releases WHERE platform=? AND version_code=?",
+                    (platform, code),
+                ).fetchone()
+                con.execute(
+                    "INSERT INTO app_releases(platform,version_code,version_name,apk_url,release_notes,apk_sha256,published_at) "
+                    "VALUES(?,?,?,?,?,?,?) "
+                    "ON CONFLICT(platform,version_code) DO UPDATE SET "
+                    "version_name=excluded.version_name, apk_url=excluded.apk_url, "
+                    "release_notes=excluded.release_notes, apk_sha256=excluded.apk_sha256, "
+                    "published_at=excluded.published_at",
+                    (platform, code, name, url, notes, digest, now),
+                )
+                con.commit()
+                row = con.execute(
+                    "SELECT * FROM app_releases WHERE platform=? AND version_code=?",
+                    (platform, code),
+                ).fetchone()
+                return self._app_release(row), old is None
+            finally:
+                con.close()
+
+    def delete_app_release(self, platform: str, code: int) -> dict:
+        with self._lock:
+            con = self._connect()
+            try:
+                cur = con.execute(
+                    "DELETE FROM app_releases WHERE platform=? AND version_code=?",
+                    (platform, code),
+                )
+                if cur.rowcount == 0:
+                    raise HttpError(404, "app release not found")
+                con.commit()
+                return {"ok": True, "deleted": {"platform": platform, "versionCode": code}}
+            finally:
+                con.close()
 
     # ---------------- strategies ----------------
 
@@ -1288,11 +1419,19 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/":
                 self._send_json(200, {"ok": True, "service": SERVICE, "version": SERVER_VERSION, "scope": SCOPE,
                                       "docs": "README.md", "clientApi": ["/v1/client/enroll", "/v1/client/sync",
-                                      "/v1/client/local-crossover", "/v1/metrics"]})
+                                      "/v1/client/local-crossover", "/v1/metrics", "/v1/app/update"],
+                                      "downloads": "/downloads/<filename>.apk"})
+                return
+            if path.startswith("/downloads/"):
+                self._serve_apk(method, path)
                 return
             parts = [p for p in path.split("/") if p]
             if len(parts) >= 2 and parts[0] == "v1":
                 tail = parts[1:]
+                if tail[0] == "app":
+                    if tail == ["app", "update"] and method == "GET":
+                        self._app_update(q)
+                        return
                 if tail[0] == "admin":
                     if not self._admin_ok():
                         self._error(401, "need X-Admin-Token")
@@ -1315,6 +1454,49 @@ class Handler(BaseHTTPRequestHandler):
             sys.stderr.write(f"server error: {type(e).__name__}: {e}\n")
             try: self._error(500, f"{type(e).__name__}: {e}")
             except Exception: pass
+
+    def _app_update(self, q: dict[str, list[str]]) -> None:
+        platform = (q.get("platform") or ["android"])[0].strip().lower()
+        if not APP_PLATFORM_RE.fullmatch(platform):
+            raise HttpError(400, "platform must match [a-z0-9_-]{1,32}")
+        raw_code = (q.get("versionCode") or [""])[0].strip()
+        current_code: int | None = None
+        if raw_code:
+            try:
+                current_code = int(raw_code)
+            except ValueError:
+                raise HttpError(400, "versionCode must be a non-negative integer")
+            if current_code < 0 or current_code > 2147483647:
+                raise HttpError(400, "versionCode must be 0..2147483647")
+        current_name = (q.get("versionName") or [""])[0][:60]
+        self._send_json(200, self.store.check_app_update(
+            platform, current_code, current_name if current_code is not None else None))
+
+    def _serve_apk(self, method: str, path: str) -> None:
+        if method != "GET":
+            raise HttpError(404, "not found")
+        name = urllib.parse.unquote(path[len("/downloads/"):])
+        if not APK_NAME_RE.fullmatch(name):
+            raise HttpError(404, "apk not found")
+        root = (self.store.data_dir / "apk").resolve()
+        target = (root / name).resolve()
+        if target.parent != root or not target.is_file():
+            raise HttpError(404, "apk not found")
+        size = target.stat().st_size
+        self.send_response(200)
+        self.send_header("Content-Type", "application/vnd.android.package-archive")
+        self.send_header("Content-Length", str(size))
+        self.send_header("Content-Disposition", 'attachment; filename="' + name + '"')
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        with target.open("rb") as fh:
+            while True:
+                chunk = fh.read(64 * 1024)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+        self.wfile.flush()
 
     def _auth_user(self) -> dict:
         user = self.store.user_for_token(self._bearer())
@@ -1401,6 +1583,31 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, self.store.set_kill_switch(_bool(body.get("killSwitch"), "killSwitch"))); return
         if len(tail) == 2 and tail[0] == "users" and method == "DELETE":
             self._send_json(200, self.store.delete_user(urllib.parse.unquote(tail[1]))); return
+        if tail[0] == "app-releases":
+            if len(tail) == 1 and method == "GET":
+                releases = self.store.list_app_releases()
+                latest_by_platform: dict[str, dict] = {}
+                for rel in releases:
+                    latest_by_platform.setdefault(rel["platform"], rel)
+                self._send_json(200, {"ok": True, "releases": releases,
+                                      "latestByPlatform": latest_by_platform})
+                return
+            if len(tail) == 1 and method in ("POST", "PUT"):
+                body = self._json_body()
+                if not isinstance(body, dict):
+                    raise HttpError(400, "body must be an object")
+                rel, created = self.store.put_app_release(body)
+                self._send_json(200, {"ok": True, "created": created, "release": rel})
+                return
+            if len(tail) == 3 and method == "DELETE":
+                platform = urllib.parse.unquote(tail[1]).lower()
+                try:
+                    code = int(tail[2])
+                except ValueError:
+                    raise HttpError(400, "versionCode must be an integer")
+                self._send_json(200, self.store.delete_app_release(platform, code))
+                return
+            raise HttpError(404, "not found")
         raise HttpError(404, "not found")
 
 

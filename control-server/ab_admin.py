@@ -57,6 +57,18 @@ def main(argv=None) -> int:
     sub.add_parser("list-strategies")
     sub.add_parser("list-experiments")
     sub.add_parser("health")
+    p = sub.add_parser("app-update", help="public: check the latest app release")
+    p.add_argument("--platform", default="android")
+    p.add_argument("--version-code", type=int, default=None)
+    p.add_argument("--version-name", default="")
+    sub.add_parser("app-releases", help="list registered app releases (admin)")
+    p = sub.add_parser("publish-app-release", help="register an app release (admin, idempotent)")
+    p.add_argument("--platform", default="android")
+    p.add_argument("--version-code", type=int, required=True)
+    p.add_argument("--version-name", required=True)
+    p.add_argument("--apk-url", required=True)
+    p.add_argument("--release-notes", default="")
+    p.add_argument("--sha256", default="")
     p = sub.add_parser("protocol", help="publish strategies + create experiment from a JSON protocol")
     p.add_argument("file")
 
@@ -75,6 +87,15 @@ def main(argv=None) -> int:
     if args.cmd == "health":
         with urllib.request.urlopen(args.base.rstrip("/") + "/health", timeout=20) as r:
             print(json.dumps(json.loads(r.read()), ensure_ascii=False, indent=2)); return 0
+    if args.cmd == "app-update":
+        q = {"platform": args.platform}
+        if args.version_code is not None:
+            q["versionCode"] = args.version_code
+        if args.version_name:
+            q["versionName"] = args.version_name
+        url = args.base.rstrip("/") + "/v1/app/update?" + urllib.parse.urlencode(q)
+        with urllib.request.urlopen(url, timeout=20) as r:
+            print(json.dumps(json.loads(r.read()), ensure_ascii=False, indent=2)); return 0
     if not args.token:
         raise SystemExit("set BILILOOP_ADMIN_TOKEN (or pass --token); token is never printed")
     tok = args.token; base = args.base
@@ -83,6 +104,17 @@ def main(argv=None) -> int:
         out = call(base, tok, "GET", "/v1/admin/strategies")
     elif args.cmd == "list-experiments":
         out = call(base, tok, "GET", "/v1/admin/experiments")
+    elif args.cmd == "app-releases":
+        out = call(base, tok, "GET", "/v1/admin/app-releases")
+    elif args.cmd == "publish-app-release":
+        out = call(base, tok, "PUT", "/v1/admin/app-releases", {
+            "platform": args.platform,
+            "versionCode": args.version_code,
+            "versionName": args.version_name,
+            "apkUrl": args.apk_url,
+            "releaseNotes": args.release_notes,
+            "sha256": args.sha256,
+        })
     elif args.cmd == "protocol":
         spec = json.loads(Path(args.file).read_text("utf-8"))
         strategies = spec.get("strategies", [])
