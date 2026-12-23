@@ -16,15 +16,16 @@ APK：`BiliLoop-1.24.0.apk`，7,817,942 B，SHA256 `3609017644e62e38467c13d96b02
 - GitHub Release v1.24.0 latest，资产 sha 与本地一致。
 - 线上 default=`base` v1、running=0、killSwitch=0。
 
-## 手机端自动更新检测（未安装1.24）
-- 手机保持 **1.23.1（60）**，未安装 1.24.0。
-- 检查时 `remindersEnabled=true`、`autoCheckAllowed=true`。
+## 手机端自动更新检测
+- 自动检测验证时手机仍为 **1.23.1（60）**（本助手未安装 1.24.0，仅重启 App + 截图/查询）。
+- 当时 `remindersEnabled=true`、`autoCheckAllowed=true`；线上日志见 `/v1/app/update?versionCode=60&versionName=1.23.1` 请求（21:42:56 / 21:43:30 / 21:43:32）。
 - 重启 App（仍在1.23.1）后，设置→检查更新显示：
   - 当前版本 `v1.23.1 (60)`
   - `发现新版本 v1.24.0 (61)` + 1.24.0 release notes
   - “下载新版本”按钮可见
-- 未点击“下载更新”；手机仍 1.23.1(60)。
-- 自动检查在启动后调用 `/api/app/info` → `/api/update/check`（reminders + autoCheckAllowed 通过）；本次用户界面已实际呈现新版本。
+- 本助手未点击“下载更新”、未执行 `adb install`。
+- **2026-12-23 21:44:06**：手机 `lastUpdateTime` 变为 21:44:06，`installerPackageName=com.miui.packageinstaller`；随后 dumpsys 显示 **1.24.0 (61)**。这是用户侧通过系统安装器完成的更新（并非本助手操作），说明从“检测到新版本 → 用户下载安装”闭环成功。
+- 更新后手机当前为 1.24.0(61)；App 仍以 base 默认策略运行。
 
 ## 备注
 - 云端保留 1.23.0/1.23.1 历史 release；latest 指向 1.24.0（61）。
