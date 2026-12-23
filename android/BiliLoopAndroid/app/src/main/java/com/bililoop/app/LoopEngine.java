@@ -391,6 +391,16 @@ public class LoopEngine {
             double methodTemp = in.optDouble("methodTemperature", s.optDouble("methodTemperature", 0.6));
             if (Double.isNaN(methodTemp)) methodTemp = 0.6;
             s.put("methodTemperature", Math.max(0.0, Math.min(1.5, methodTemp)));
+            // Preserve MethodScript keys when the UI saves unrelated settings;
+            // experiment application explicitly sets/clears them.
+            if (in.has("methodScript")) s.put("methodScript", in.optString("methodScript", ""));
+            if (in.has("methodScriptId")) s.put("methodScriptId", in.optString("methodScriptId", "").trim());
+            if (in.has("methodScriptHash")) s.put("methodScriptHash", in.optString("methodScriptHash", ""));
+            if (in.has("methodScriptParams")) s.put("methodScriptParams", in.optString("methodScriptParams", "{}"));
+            if (in.has("methodScriptTimeoutMs")) {
+                s.put("methodScriptTimeoutMs", Math.max(1000, Math.min(180000,
+                        in.optInt("methodScriptTimeoutMs", 120000))));
+            }
             s.put("immersiveMode", in.optBoolean("immersiveMode", s.optBoolean("immersiveMode", false)));
             s.put("immersiveChosen", in.optBoolean("immersiveChosen", s.optBoolean("immersiveChosen", false)));
             s.put("setupGuideDone", in.optBoolean("setupGuideDone", s.optBoolean("setupGuideDone", false)));
@@ -429,7 +439,10 @@ public class LoopEngine {
                 + "|methodId=" + s.optString("methodId", "")
                 + "|methodInstructions=" + s.optString("methodInstructions", "")
                 + "|methodSlots=" + (methodSlots == null ? "" : methodSlots.toString())
-                + "|methodTemp=" + s.optDouble("methodTemperature", 0.6);
+                + "|methodTemp=" + s.optDouble("methodTemperature", 0.6)
+                + "|methodScriptId=" + s.optString("methodScriptId", "")
+                + "|methodScriptHash=" + s.optString("methodScriptHash", "")
+                + "|methodScriptTimeout=" + JsonUtil.optLong(s, "methodScriptTimeoutMs", 120000);
     }
 
     private static JSONArray normalizedMethodSlots(JSONArray input) {

@@ -634,7 +634,11 @@ final class ExperimentManager {
             if (!scriptLayer) {
                 // Removing the keys from the merged policy makes ordinary
                 // experiment arms and a base rollback stop executing any script.
-                for (String k : SCRIPT_KEYS) merged.remove(k);
+                merged.put("methodScript", "");
+                merged.put("methodScriptId", "");
+                merged.put("methodScriptHash", "");
+                merged.put("methodScriptParams", "{}");
+                merged.put("methodScriptTimeoutMs", 120000);
             } else {
                 merged.put("methodScript", payload.optString("script", ""));
                 merged.put("methodScriptId", payload.optString("methodId", "").trim());

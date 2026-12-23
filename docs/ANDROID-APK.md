@@ -2,7 +2,7 @@
 
 > 版本 **1.23.0（versionCode 59）** · 包名 `com.bililoop.app` · minSdk 26（Android 8.0+）· targetSdk 34
 > 交付 APK：`BiliLoop-1.23.0.apk`（GitHub Release v1.23.0）
-> SHA256：`d4358a440c318c4f00098c7e10be5c6a7ffedc50d68d92c01db8e02586ba0b06`
+> SHA256：`5114ca1b7a5d1205cd3d97f91240b41938326be946af5b1042d689b8929a1753`
 
 ![BiliLoop Android 全屏竖刷（v1.12.0 粉白主刷屏）](screenshots/android-phone-v1120-pink-feed.png)
 
